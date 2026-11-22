@@ -79,8 +79,8 @@ inline LyricsData loadLyricsForTrack(const QString& audioPath) {
     const QString base = fi.absolutePath() + "/" + fi.completeBaseName();
 
     // 1. Check external .lrc or .txt next to the track
-    for (const QString& ext : {".lrc", ".txt"}) {
-        QFile f(base + ext);
+    for (const char* ext : {".lrc", ".txt"}) {
+        QFile f(base + QLatin1String(ext));
         if (f.exists() && f.open(QIODevice::ReadOnly | QIODevice::Text)) {
             QTextStream in(&f);
             const QString content = in.readAll();

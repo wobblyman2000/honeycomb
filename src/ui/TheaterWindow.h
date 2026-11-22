@@ -20,6 +20,7 @@ public:
     explicit TheaterWindow(ArtCache* artCache, QWidget* parent = nullptr);
 
     void setTrack(const Track& track, const LyricsData& lyrics);
+    void setFanartBackdrop(const QPixmap& fanart);
     void setPlaybackState(AudioEngine::State state);
     void setPositionSeconds(double posSec, double durSec);
 

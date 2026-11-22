@@ -46,6 +46,10 @@ signals:
     void findTrackRequested(const QString& title);
     void editTagsRequested(const QVector<honeycomb::Track>& tracks);
     void autoTagTracksRequested(const QVector<honeycomb::Track>& tracks);
+    void autoTagFromFilenameRequested(const QVector<honeycomb::Track>& tracks);
+    void batchTagToolsRequested(const QVector<honeycomb::Track>& tracks);
+    void organizeTracksRequested(const QVector<honeycomb::Track>& tracks);
+    void convertTracksRequested(const QVector<honeycomb::Track>& tracks);
     void analyzeReplayGainTracksRequested(const QVector<honeycomb::Track>& tracks);
     void groupAsSinglesChartRequested(const QVector<honeycomb::Track>& tracks);
     void addToPlaylistRequested(const QString& playlistId, const QStringList& trackPaths);
@@ -59,6 +63,10 @@ protected:
     void contextMenuEvent(QContextMenuEvent* event) override;
 
 private:
+    void applyDefaultColumns();
+    void saveHeaderState();
+    void showHeaderContextMenu(const QPoint& pos);
+
     TrackTableModel* m_model = nullptr;
     QVector<QPair<QString, QString>> m_playlists;
     QString m_activePlaylistId;

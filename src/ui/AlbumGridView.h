@@ -73,6 +73,11 @@ signals:
     void albumTypeChangeRequested(const honeycomb::Album& album, const QString& albumType);
     void editAlbumTagsRequested(const honeycomb::Album& album);
     void autoTagAlbumRequested(const honeycomb::Album& album);
+    void autoTagFromFilenameAlbumRequested(const honeycomb::Album& album);
+    void batchTagToolsAlbumRequested(const honeycomb::Album& album);
+    void organizeAlbumRequested(const honeycomb::Album& album);
+    void convertAlbumRequested(const honeycomb::Album& album);
+    void searchCoverArtRequested(const honeycomb::Album& album);
     void analyzeReplayGainAlbumRequested(const honeycomb::Album& album);
     void albumAddToPlaylistRequested(const honeycomb::Album& album, const QString& playlistId);
     void albumAddToNewPlaylistRequested(const honeycomb::Album& album);

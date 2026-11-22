@@ -7,6 +7,8 @@
 #include "db/Database.h"
 #include "linux/MprisService.h"
 #include "scanner/LibraryScanner.h"
+#include "services/ArtistBioFetcher.h"
+#include "services/LyricsFetcher.h"
 #include "services/ScrobbleService.h"
 #include "ui/AlbumGridView.h"
 #include "ui/AlbumTracksView.h"
@@ -18,6 +20,7 @@
 #include "ui/MusicExplorerPage.h"
 #include "ui/RadioPodcastPages.h"
 #include "ui/StarRatingWidget.h"
+#include "ui/StatsHistoryPage.h"
 #include "ui/TheaterWindow.h"
 #include "ui/TrackTableView.h"
 #include "ui/WaveformWidget.h"
@@ -75,8 +78,19 @@ private:
     void findTrack(const QString& title);
     void openTagEditor(const QVector<Track>& tracks);
     void openAutoTagger(const QVector<Track>& tracks);
+    void openAutoTagFromFilename(const QVector<Track>& tracks);
+    void openBatchTagTools(const QVector<Track>& tracks);
+    void openAutoOrganize(const QVector<Track>& tracks);
+    void openConverter(const QVector<Track>& tracks);
+    void openEqualizer();
+    void openCoverArtSearch(const Album& album);
+    void reloadCurrentLyrics();
     void openReplayGainScanner(const QVector<Track>& tracks);
     void openDeviceSyncDialog();
+    void backupLibrary();
+    void restoreLibrary();
+    void togglePartyMode();
+    bool checkPartyModeAllowed();
     void openShortcutsDialog();
     void setupShortcuts();
     void reloadShortcuts();
@@ -93,6 +107,7 @@ private:
         bool isRadio = false;
         bool isPodcasts = false;
         bool isExplorer = false;
+        bool isStats = false;
         QString searchText;
     };
     void openNewBrowseTab(const QString& title = "All Music");
@@ -232,6 +247,8 @@ private:
     RadioPage* m_radioPage = nullptr;
     PodcastPage* m_podcastPage = nullptr;
     MusicExplorerPage* m_explorerPage = nullptr;
+    StatsHistoryPage* m_statsPage = nullptr;
+    LyricsFetcher* m_lyricsFetcher = nullptr;
 
     // Album Grid Inline Track Drawer
     QWidget* m_albumDrawer = nullptr;
@@ -257,8 +274,16 @@ private:
     WaveformWidget* m_waveform = nullptr;
     QPushButton* m_autoDjBtn = nullptr;
     QListWidget* m_queueList = nullptr;
+    QPushButton* m_fetchLyricsBtn = nullptr;
+    QPushButton* m_autoLyricsBtn = nullptr;
+    QLabel* m_lyricsStatusLabel = nullptr;
     QListWidget* m_sidebarLyricsList = nullptr;
     QLabel* m_detailsLabel = nullptr;
+    ArtistBioFetcher* m_bioFetcher = nullptr;
+    QLabel* m_bioPhotoLabel = nullptr;
+    QLabel* m_bioTextLabel = nullptr;
+    QString m_lastBioArtist;
+    QPixmap m_currentFanart;
     LyricsData m_currentLyrics;
     int m_sidebarActiveLyric = -1;
 
@@ -289,7 +314,16 @@ private:
     bool m_repeat = false;
     bool m_autoDj = false;
     bool m_continueNextAlbum = false;
+    bool m_shuffleAlbums = false;
     AutoDjConfig m_autoDjConfig;
+
+    // Party Mode (Kiosk Lock)
+    bool m_partyMode = false;
+    QString m_partyPin;
+    QAction* m_actPartyMode = nullptr;
+    QPushButton* m_newColBtn = nullptr;
+    QPushButton* m_addFolderBtn = nullptr;
+    QPushButton* m_rescanBtn = nullptr;
 
     // Multi-Tab Browsing & Shortcuts & Resume
     QTabBar* m_browseTabs = nullptr;

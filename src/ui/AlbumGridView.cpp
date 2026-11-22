@@ -242,8 +242,15 @@ void AlbumGridView::contextMenuEvent(QContextMenuEvent* event) {
     QAction* newPlAct = plMenu->addAction("New Playlist...");
 
     QAction* editTagsAct = menu.addAction("Edit Album Tags...");
-    QAction* autoTagAct = menu.addAction("Auto-Tag & Fetch Art (MusicBrainz)...");
-    QAction* rgAct = menu.addAction("Analyze Volume (ReplayGain)...");
+    QMenu* toolsMenu = menu.addMenu("Tools");
+    QAction* autoTagAct = toolsMenu->addAction("Auto-Tag & Fetch Art (MusicBrainz)...");
+    QAction* autoTagFileAct = toolsMenu->addAction("Auto-Tag from Filename...");
+    QAction* batchTagAct = toolsMenu->addAction("Batch Tag Tools (Find/Replace & Case)...");
+    QAction* coverArtAct = toolsMenu->addAction("Search Cover Art Online...");
+    toolsMenu->addSeparator();
+    QAction* organizeAct = toolsMenu->addAction("Auto-Organize Files (Rename / Move)...");
+    QAction* convertAct = toolsMenu->addAction("Convert Audio Format (ffmpeg)...");
+    QAction* rgAct = toolsMenu->addAction("Analyze Volume (ReplayGain)...");
 
     QMenu* typeMenu = menu.addMenu("Set Album Type");
     QStringList presets = {"Studio", "Live", "EP", "Single", "Compilation", "Singles Chart", "Soundtrack", "Remix"};
@@ -288,6 +295,16 @@ void AlbumGridView::contextMenuEvent(QContextMenuEvent* event) {
         emit editAlbumTagsRequested(*a);
     } else if (chosen == autoTagAct) {
         emit autoTagAlbumRequested(*a);
+    } else if (chosen == autoTagFileAct) {
+        emit autoTagFromFilenameAlbumRequested(*a);
+    } else if (chosen == batchTagAct) {
+        emit batchTagToolsAlbumRequested(*a);
+    } else if (chosen == organizeAct) {
+        emit organizeAlbumRequested(*a);
+    } else if (chosen == convertAct) {
+        emit convertAlbumRequested(*a);
+    } else if (chosen == coverArtAct) {
+        emit searchCoverArtRequested(*a);
     } else if (chosen == rgAct) {
         emit analyzeReplayGainAlbumRequested(*a);
     } else if (openFolderAct && chosen == openFolderAct) {

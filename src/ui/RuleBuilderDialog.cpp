@@ -1,5 +1,6 @@
 #include "RuleBuilderDialog.h"
 
+#include <QCompleter>
 #include <QDialogButtonBox>
 #include <QFormLayout>
 #include <QGroupBox>
@@ -11,10 +12,10 @@
 
 namespace honeycomb {
 
-RuleBuilderDialog::RuleBuilderDialog(const Collection& initial, QWidget* parent)
-    : QDialog(parent), m_base(initial) {
+RuleBuilderDialog::RuleBuilderDialog(const Collection& initial, const Database* db, QWidget* parent)
+    : QDialog(parent), m_base(initial), m_db(db) {
     setWindowTitle(initial.id.isEmpty() ? "New Collection / Smart Playlist" : "Edit Collection");
-    resize(740, 560);
+    resize(780, 580);
 
     auto* root = new QVBoxLayout(this);
 
@@ -169,15 +170,23 @@ void RuleBuilderDialog::addRuleRow(QVBoxLayout* targetLayout, QVector<RuleRowWid
     if (fIdx >= 0) row.fieldCombo->setCurrentIndex(fIdx);
 
     row.opCombo = new QComboBox(row.container);
-    row.valueEdit = new QLineEdit(cond.value, row.container);
-    row.valueEdit->setPlaceholderText("Value...");
+    row.valueCombo = new QComboBox(row.container);
+    row.valueCombo->setEditable(true);
+    row.valueCombo->setInsertPolicy(QComboBox::NoInsert);
+    row.valueCombo->setMaxVisibleItems(18);
+    row.valueCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    row.valueCombo->setMinimumContentsLength(18);
+    if (row.valueCombo->lineEdit()) {
+        row.valueCombo->lineEdit()->setPlaceholderText("Type to filter or pick from database...");
+        row.valueCombo->lineEdit()->setClearButtonEnabled(true);
+    }
 
     auto* removeBtn = new QPushButton("×", row.container);
     removeBtn->setFixedWidth(28);
 
     h->addWidget(row.fieldCombo, 2);
     h->addWidget(row.opCombo, 2);
-    h->addWidget(row.valueEdit, 3);
+    h->addWidget(row.valueCombo, 3);
     h->addWidget(removeBtn);
 
     targetLayout->addWidget(row.container);
@@ -185,11 +194,14 @@ void RuleBuilderDialog::addRuleRow(QVBoxLayout* targetLayout, QVector<RuleRowWid
 
     const int rowIndex = targetRows.size() - 1;
     updateOperatorsForRow(targetRows[rowIndex], cond.op);
+    populateValuesForRow(targetRows[rowIndex], cond.field, cond.value);
 
     connect(row.fieldCombo, &QComboBox::currentIndexChanged, this, [this, &targetRows, container = row.container](int) {
         for (auto& r : targetRows) {
             if (r.container == container) {
+                const auto newField = static_cast<FilterField>(r.fieldCombo->currentData().toInt());
                 updateOperatorsForRow(r, static_cast<FilterOp>(r.opCombo->currentData().toInt()));
+                populateValuesForRow(r, newField, r.valueCombo->currentText());
                 break;
             }
         }
@@ -271,7 +283,31 @@ void RuleBuilderDialog::updateOperatorsForRow(RuleRowWidget& row, FilterOp prefe
     if (idx >= 0) row.opCombo->setCurrentIndex(idx);
 
     const bool hideValue = (field == FilterField::IsCompilation);
-    row.valueEdit->setVisible(!hideValue);
+    row.valueCombo->setVisible(!hideValue);
+}
+
+void RuleBuilderDialog::populateValuesForRow(RuleRowWidget& row, FilterField field, const QString& currentText) {
+    if (!row.valueCombo) return;
+    QStringList values;
+    if (m_db && field != FilterField::IsCompilation) {
+        const int key = static_cast<int>(field);
+        if (!m_fieldValuesCache.contains(key)) {
+            m_fieldValuesCache.insert(key, m_db->distinctValuesForField(field));
+        }
+        values = m_fieldValuesCache.value(key);
+    }
+
+    row.valueCombo->blockSignals(true);
+    row.valueCombo->clear();
+    row.valueCombo->addItems(values);
+    row.valueCombo->setEditText(currentText);
+    row.valueCombo->blockSignals(false);
+
+    auto* comp = new QCompleter(values, row.valueCombo);
+    comp->setCaseSensitivity(Qt::CaseInsensitive);
+    comp->setFilterMode(Qt::MatchContains);
+    comp->setCompletionMode(QCompleter::PopupCompletion);
+    row.valueCombo->setCompleter(comp);
 }
 
 Collection RuleBuilderDialog::resultCollection() const {
@@ -295,7 +331,7 @@ Collection RuleBuilderDialog::resultCollection() const {
         RuleCondition cond;
         cond.field = static_cast<FilterField>(r.fieldCombo->currentData().toInt());
         cond.op = static_cast<FilterOp>(r.opCombo->currentData().toInt());
-        cond.value = r.valueEdit->text().trimmed();
+        cond.value = r.valueCombo->currentText().trimmed();
         c.rules.conditions.append(cond);
     }
     for (const auto& sg : m_subGroups) {
@@ -305,7 +341,7 @@ Collection RuleBuilderDialog::resultCollection() const {
             RuleCondition cond;
             cond.field = static_cast<FilterField>(r.fieldCombo->currentData().toInt());
             cond.op = static_cast<FilterOp>(r.opCombo->currentData().toInt());
-            cond.value = r.valueEdit->text().trimmed();
+            cond.value = r.valueCombo->currentText().trimmed();
             sub.conditions.append(cond);
         }
         if (!sub.isEmpty()) {

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(Honeycomb VERSION 1.0.0 LANGUAGES CXX)
+project(Honeycomb VERSION 1.1.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -31,6 +31,10 @@ add_executable(honeycomb
     src/cast/CastController.cpp
     src/services/ScrobbleService.h
     src/services/ScrobbleService.cpp
+    src/services/LyricsFetcher.h
+    src/services/LyricsFetcher.cpp
+    src/services/ArtistBioFetcher.h
+    src/services/ArtistBioFetcher.cpp
     src/linux/MprisService.h
     src/linux/MprisService.cpp
     src/ui/ArtCache.cpp
@@ -53,10 +57,24 @@ add_executable(honeycomb
     src/ui/TagEditorDialog.cpp
     src/ui/AutoTagDialog.h
     src/ui/AutoTagDialog.cpp
+    src/ui/AutoTagFilenameDialog.h
+    src/ui/AutoTagFilenameDialog.cpp
+    src/ui/BatchTagToolsDialog.h
+    src/ui/BatchTagToolsDialog.cpp
+    src/ui/AutoOrganizeDialog.h
+    src/ui/AutoOrganizeDialog.cpp
+    src/ui/ConvertDialog.h
+    src/ui/ConvertDialog.cpp
+    src/ui/EqualizerDialog.h
+    src/ui/EqualizerDialog.cpp
+    src/ui/CoverArtDialog.h
+    src/ui/CoverArtDialog.cpp
     src/ui/RadioPodcastPages.h
     src/ui/RadioPodcastPages.cpp
     src/ui/MusicExplorerPage.h
     src/ui/MusicExplorerPage.cpp
+    src/ui/StatsHistoryPage.h
+    src/ui/StatsHistoryPage.cpp
     src/ui/ReplayGainDialog.h
     src/ui/ReplayGainDialog.cpp
     src/ui/DeviceSyncDialog.h

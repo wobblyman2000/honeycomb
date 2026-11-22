@@ -1,19 +1,28 @@
 #include "TrackTableView.h"
 
 #include <QContextMenuEvent>
+#include <QDateTime>
 #include <QDesktopServices>
 #include <QFileInfo>
 #include <QHeaderView>
 #include <QMenu>
+#include <QSettings>
 #include <QUrl>
 
 namespace honeycomb {
 
 namespace {
 
+constexpr int kColumnCount = 16;
+
 QString formatDuration(int64_t ms) {
     const int64_t secs = ms / 1000;
     return QString("%1:%2").arg(secs / 60).arg(secs % 60, 2, 10, QChar('0'));
+}
+
+QString formatEpoch(int64_t epochSec) {
+    if (epochSec <= 0) return "";
+    return QDateTime::fromSecsSinceEpoch(epochSec).toString("yyyy-MM-dd HH:mm");
 }
 
 } // namespace
@@ -31,7 +40,7 @@ int TrackTableModel::rowCount(const QModelIndex& parent) const {
 }
 
 int TrackTableModel::columnCount(const QModelIndex& parent) const {
-    return parent.isValid() ? 0 : 9;
+    return parent.isValid() ? 0 : kColumnCount;
 }
 
 QVariant TrackTableModel::data(const QModelIndex& index, int role) const {
@@ -50,8 +59,15 @@ QVariant TrackTableModel::data(const QModelIndex& index, int role) const {
     case 4: return t.albumArtist;
     case 5: return t.genre;
     case 6: return t.year > 0 ? QString::number(t.year) : "";
-    case 7: return t.rating > 0 ? QString("★").repeated(t.rating) : "";
-    case 8: return formatDuration(t.durationMs);
+    case 7: return t.albumType;
+    case 8: return t.format;
+    case 9: return t.bitrate > 0 ? QString("%1 kbps").arg(t.bitrate) : "";
+    case 10: return t.playCount > 0 ? QString::number(t.playCount) : "";
+    case 11: return formatEpoch(t.lastPlayed);
+    case 12: return formatEpoch(t.dateAdded);
+    case 13: return t.rating > 0 ? QString("★").repeated(t.rating) : "";
+    case 14: return formatDuration(t.durationMs);
+    case 15: return t.path;
     default: return {};
     }
 }
@@ -66,8 +82,15 @@ QVariant TrackTableModel::headerData(int section, Qt::Orientation orientation, i
     case 4: return "Album Artist";
     case 5: return "Genre";
     case 6: return "Year";
-    case 7: return "Rating";
-    case 8: return "Time";
+    case 7: return "Album Type";
+    case 8: return "Format";
+    case 9: return "Bitrate";
+    case 10: return "Plays";
+    case 11: return "Last Played";
+    case 12: return "Date Added";
+    case 13: return "Rating";
+    case 14: return "Time";
+    case 15: return "File Path";
     default: return {};
     }
 }
@@ -83,21 +106,96 @@ TrackTableView::TrackTableView(QWidget* parent) : QTableView(parent) {
     setShowGrid(false);
     setAlternatingRowColors(true);
 
-    horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
-    horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
-    horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
-    horizontalHeader()->setSectionResizeMode(3, QHeaderView::Stretch);
-    horizontalHeader()->setSectionResizeMode(4, QHeaderView::Interactive);
-    horizontalHeader()->setSectionResizeMode(5, QHeaderView::Interactive);
-    horizontalHeader()->setSectionResizeMode(6, QHeaderView::ResizeToContents);
-    horizontalHeader()->setSectionResizeMode(7, QHeaderView::ResizeToContents);
-    horizontalHeader()->setSectionResizeMode(8, QHeaderView::ResizeToContents);
+    auto* hdr = horizontalHeader();
+    hdr->setSectionsMovable(true);
+    hdr->setStretchLastSection(false);
+    hdr->setContextMenuPolicy(Qt::CustomContextMenu);
+    hdr->setToolTip("Right-click header to show/hide columns, drag to reorder");
+    connect(hdr, &QHeaderView::customContextMenuRequested, this, &TrackTableView::showHeaderContextMenu);
+    connect(hdr, &QHeaderView::sectionMoved, this, [this]() { saveHeaderState(); });
+    connect(hdr, &QHeaderView::sectionResized, this, [this]() { saveHeaderState(); });
+
+    applyDefaultColumns();
+    const QByteArray savedState = QSettings("Honeycomb", "Honeycomb").value("ui/trackTable/headerStateV2").toByteArray();
+    if (!savedState.isEmpty()) {
+        hdr->restoreState(savedState);
+    }
 
     connect(this, &QTableView::doubleClicked, this, [this](const QModelIndex& idx) {
         if (idx.isValid()) {
             emit trackActivated(m_model->tracks(), idx.row());
         }
     });
+}
+
+void TrackTableView::applyDefaultColumns() {
+    auto* hdr = horizontalHeader();
+    for (int col = 0; col < kColumnCount; ++col) {
+        hdr->setSectionResizeMode(col, QHeaderView::Interactive);
+        setColumnHidden(col, false);
+    }
+    setColumnWidth(0, 44);   // #
+    setColumnWidth(1, 240);  // Title
+    setColumnWidth(2, 180);  // Artist
+    setColumnWidth(3, 190);  // Album
+    setColumnWidth(4, 150);  // Album Artist
+    setColumnWidth(5, 110);  // Genre
+    setColumnWidth(6, 56);   // Year
+    setColumnWidth(7, 100);  // Album Type
+    setColumnWidth(8, 66);   // Format
+    setColumnWidth(9, 82);   // Bitrate
+    setColumnWidth(10, 54);  // Plays
+    setColumnWidth(11, 130); // Last Played
+    setColumnWidth(12, 130); // Date Added
+    setColumnWidth(13, 80);  // Rating
+    setColumnWidth(14, 60);  // Time
+    setColumnWidth(15, 280); // File Path
+
+    // Hide optional extra columns by default (user can enable via header right-click)
+    for (int col : {4, 7, 9, 10, 11, 12, 15}) {
+        setColumnHidden(col, true);
+    }
+}
+
+void TrackTableView::saveHeaderState() {
+    QSettings("Honeycomb", "Honeycomb").setValue("ui/trackTable/headerStateV2", horizontalHeader()->saveState());
+}
+
+void TrackTableView::showHeaderContextMenu(const QPoint& pos) {
+    QMenu menu(this);
+    menu.setTitle("Columns");
+    QVector<QPair<QAction*, int>> colActions;
+    for (int col = 0; col < kColumnCount; ++col) {
+        const QString name = m_model->headerData(col, Qt::Horizontal, Qt::DisplayRole).toString();
+        QAction* act = menu.addAction(name);
+        act->setCheckable(true);
+        act->setChecked(!isColumnHidden(col));
+        if (col == 1) act->setEnabled(false); // Keep Title always visible
+        colActions.append({act, col});
+    }
+    menu.addSeparator();
+    QAction* resetAct = menu.addAction("Reset Default Columns");
+
+    QAction* chosen = menu.exec(horizontalHeader()->mapToGlobal(pos));
+    if (!chosen) return;
+    if (chosen == resetAct) {
+        // Restore visual order to logical order first
+        auto* hdr = horizontalHeader();
+        for (int logical = 0; logical < kColumnCount; ++logical) {
+            const int vis = hdr->visualIndex(logical);
+            if (vis != logical) hdr->moveSection(vis, logical);
+        }
+        applyDefaultColumns();
+        saveHeaderState();
+        return;
+    }
+    for (const auto& pair : colActions) {
+        if (chosen == pair.first) {
+            setColumnHidden(pair.second, !pair.first->isChecked());
+            saveHeaderState();
+            break;
+        }
+    }
 }
 
 void TrackTableView::setTracks(const QVector<Track>& tracks) {
@@ -170,9 +268,16 @@ void TrackTableView::contextMenuEvent(QContextMenuEvent* event) {
         selectedTracks.size() > 1
             ? QString("Edit Tags (%1 tracks)...").arg(selectedTracks.size())
             : QString("Edit Tags..."));
-    QAction* autoTagAct = menu.addAction("Auto-Tag & Fetch Art (MusicBrainz)...");
-    QAction* rgAct = menu.addAction("Analyze Volume (ReplayGain)...");
-    QAction* singlesChartAct = menu.addAction("Group as Singles Chart (from Folder Name)");
+    QMenu* toolsMenu = menu.addMenu("Tools");
+    QAction* autoTagAct = toolsMenu->addAction("Auto-Tag & Fetch Art (MusicBrainz)...");
+    QAction* autoTagFileAct = toolsMenu->addAction("Auto-Tag from Filename...");
+    QAction* batchTagAct = toolsMenu->addAction("Batch Tag Tools (Find/Replace & Case)...");
+    toolsMenu->addSeparator();
+    QAction* organizeAct = toolsMenu->addAction("Auto-Organize Files (Rename / Move)...");
+    QAction* convertAct = toolsMenu->addAction("Convert Audio Format (ffmpeg)...");
+    QAction* rgAct = toolsMenu->addAction("Analyze Volume (ReplayGain)...");
+    toolsMenu->addSeparator();
+    QAction* singlesChartAct = toolsMenu->addAction("Group as Singles Chart (from Folder Name)");
     QAction* promoteInboxAct = nullptr;
     QAction* removeInboxAct = nullptr;
     if (m_inboxMode) {
@@ -207,6 +312,14 @@ void TrackTableView::contextMenuEvent(QContextMenuEvent* event) {
         emit editTagsRequested(selectedTracks);
     } else if (chosen == autoTagAct) {
         emit autoTagTracksRequested(selectedTracks);
+    } else if (chosen == autoTagFileAct) {
+        emit autoTagFromFilenameRequested(selectedTracks);
+    } else if (chosen == batchTagAct) {
+        emit batchTagToolsRequested(selectedTracks);
+    } else if (chosen == organizeAct) {
+        emit organizeTracksRequested(selectedTracks);
+    } else if (chosen == convertAct) {
+        emit convertTracksRequested(selectedTracks);
     } else if (chosen == rgAct) {
         emit analyzeReplayGainTracksRequested(selectedTracks);
     } else if (chosen == singlesChartAct) {

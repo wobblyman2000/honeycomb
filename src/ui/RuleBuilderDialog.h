@@ -1,12 +1,15 @@
 #pragma once
 
 #include "core/Collection.h"
+#include "db/Database.h"
 
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialog>
+#include <QHash>
 #include <QLineEdit>
 #include <QSpinBox>
+#include <QStringList>
 #include <QVBoxLayout>
 #include <QVector>
 
@@ -15,7 +18,7 @@ namespace honeycomb {
 class RuleBuilderDialog : public QDialog {
     Q_OBJECT
 public:
-    explicit RuleBuilderDialog(const Collection& initial, QWidget* parent = nullptr);
+    explicit RuleBuilderDialog(const Collection& initial, const Database* db = nullptr, QWidget* parent = nullptr);
 
     Collection resultCollection() const;
 
@@ -24,7 +27,7 @@ private:
         QWidget* container = nullptr;
         QComboBox* fieldCombo = nullptr;
         QComboBox* opCombo = nullptr;
-        QLineEdit* valueEdit = nullptr;
+        QComboBox* valueCombo = nullptr;
     };
 
     struct SubGroupWidget {
@@ -37,8 +40,11 @@ private:
     void addRuleRow(QVBoxLayout* targetLayout, QVector<RuleRowWidget>& targetRows, const RuleCondition& cond);
     void addSubGroup(const RuleGroup& sub);
     void updateOperatorsForRow(RuleRowWidget& row, FilterOp preferredOp);
+    void populateValuesForRow(RuleRowWidget& row, FilterField field, const QString& currentText);
 
     Collection m_base;
+    const Database* m_db = nullptr;
+    mutable QHash<int, QStringList> m_fieldValuesCache;
     QLineEdit* m_nameEdit = nullptr;
     QComboBox* m_typeCombo = nullptr;
     QComboBox* m_logicCombo = nullptr;

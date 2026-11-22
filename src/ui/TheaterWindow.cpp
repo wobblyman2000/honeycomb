@@ -171,6 +171,12 @@ void TheaterWindow::setTrack(const Track& track, const LyricsData& lyrics) {
     update();
 }
 
+void TheaterWindow::setFanartBackdrop(const QPixmap& fanart) {
+    if (fanart.isNull()) return;
+    m_blurredBg = makeBlurredBackdrop(fanart);
+    update();
+}
+
 void TheaterWindow::setPlaybackState(AudioEngine::State state) {
     m_playPauseBtn->setText(state == AudioEngine::State::Playing ? "⏸" : "▶");
 }

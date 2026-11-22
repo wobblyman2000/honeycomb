@@ -206,6 +206,14 @@ bool Database::initSchema() {
             track_path TEXT PRIMARY KEY,
             position_sec REAL NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS play_history (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            track_path TEXT NOT NULL,
+            played_at INTEGER NOT NULL,
+            duration_ms INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE INDEX IF NOT EXISTS idx_play_history_time ON play_history(played_at);
     )SQL";
 
     char* err = nullptr;
@@ -543,11 +551,30 @@ int Database::trackCount() const {
 
 void Database::incrementPlayCount(const QString& path) {
     QMutexLocker lock(&m_mutex);
+    const int64_t now = QDateTime::currentSecsSinceEpoch();
+    const QByteArray p = path.toUtf8();
+
     sqlite3_stmt* stmt = nullptr;
     if (sqlite3_prepare_v2(m_db, "UPDATE tracks SET play_count = play_count + 1, last_played = ? WHERE path = ?", -1, &stmt, nullptr) == SQLITE_OK) {
-        sqlite3_bind_int64(stmt, 1, QDateTime::currentSecsSinceEpoch());
-        const QByteArray p = path.toUtf8();
+        sqlite3_bind_int64(stmt, 1, now);
         sqlite3_bind_text(stmt, 2, p.constData(), p.size(), SQLITE_TRANSIENT);
+        sqlite3_step(stmt);
+        sqlite3_finalize(stmt);
+    }
+
+    int64_t durMs = 0;
+    if (sqlite3_prepare_v2(m_db, "SELECT duration_ms FROM tracks WHERE path = ?", -1, &stmt, nullptr) == SQLITE_OK) {
+        sqlite3_bind_text(stmt, 1, p.constData(), p.size(), SQLITE_TRANSIENT);
+        if (sqlite3_step(stmt) == SQLITE_ROW) {
+            durMs = sqlite3_column_int64(stmt, 0);
+        }
+        sqlite3_finalize(stmt);
+    }
+
+    if (sqlite3_prepare_v2(m_db, "INSERT INTO play_history (track_path, played_at, duration_ms) VALUES (?, ?, ?)", -1, &stmt, nullptr) == SQLITE_OK) {
+        sqlite3_bind_text(stmt, 1, p.constData(), p.size(), SQLITE_TRANSIENT);
+        sqlite3_bind_int64(stmt, 2, now);
+        sqlite3_bind_int64(stmt, 3, durMs);
         sqlite3_step(stmt);
         sqlite3_finalize(stmt);
     }
@@ -608,6 +635,134 @@ QStringList Database::distinctAlbumTypes() const {
         sqlite3_finalize(stmt);
     }
     return out;
+}
+
+QStringList Database::distinctValuesForField(FilterField field) const {
+    QMutexLocker lock(&m_mutex);
+    QStringList out;
+
+    if (field == FilterField::Path) {
+        QSet<QString> folders;
+        sqlite3_stmt* stmt = nullptr;
+        if (sqlite3_prepare_v2(m_db, "SELECT path FROM tracks WHERE is_inbox = 0", -1, &stmt, nullptr) == SQLITE_OK) {
+            while (sqlite3_step(stmt) == SQLITE_ROW) {
+                const QString p = colText(stmt, 0);
+                if (!p.isEmpty()) {
+                    const QFileInfo fi(p);
+                    folders.insert(fi.absolutePath());
+                    const QString dirName = fi.dir().dirName();
+                    if (!dirName.isEmpty()) folders.insert(dirName);
+                }
+            }
+            sqlite3_finalize(stmt);
+        }
+        out = folders.values();
+        std::sort(out.begin(), out.end(), [](const QString& a, const QString& b) {
+            return a.compare(b, Qt::CaseInsensitive) < 0;
+        });
+        return out;
+    }
+
+    if (field == FilterField::AnyField) {
+        QSet<QString> vals;
+        const char* sql =
+            "SELECT DISTINCT genre FROM tracks WHERE is_inbox = 0 AND genre != '' "
+            "UNION SELECT DISTINCT artist FROM tracks WHERE is_inbox = 0 AND artist != '' "
+            "UNION SELECT DISTINCT album_artist FROM tracks WHERE is_inbox = 0 AND album_artist != '' "
+            "UNION SELECT DISTINCT album FROM tracks WHERE is_inbox = 0 AND album != '' "
+            "UNION SELECT DISTINCT album_type FROM tracks WHERE is_inbox = 0 AND album_type != '' "
+            "UNION SELECT DISTINCT format FROM tracks WHERE is_inbox = 0 AND format != ''";
+        sqlite3_stmt* stmt = nullptr;
+        if (sqlite3_prepare_v2(m_db, sql, -1, &stmt, nullptr) == SQLITE_OK) {
+            while (sqlite3_step(stmt) == SQLITE_ROW) {
+                const QString v = colText(stmt, 0).trimmed();
+                if (!v.isEmpty()) vals.insert(v);
+            }
+            sqlite3_finalize(stmt);
+        }
+        out = vals.values();
+        std::sort(out.begin(), out.end(), [](const QString& a, const QString& b) {
+            return a.compare(b, Qt::CaseInsensitive) < 0;
+        });
+        return out;
+    }
+
+    QString sql;
+    switch (field) {
+    case FilterField::Genre:
+        sql = "SELECT DISTINCT genre FROM tracks WHERE is_inbox = 0 AND genre != '' ORDER BY LOWER(genre)";
+        break;
+    case FilterField::Artist:
+        sql = "SELECT DISTINCT artist FROM tracks WHERE is_inbox = 0 AND artist != '' ORDER BY LOWER(artist)";
+        break;
+    case FilterField::AlbumArtist:
+        sql = "SELECT DISTINCT album_artist FROM tracks WHERE is_inbox = 0 AND album_artist != '' ORDER BY LOWER(album_artist)";
+        break;
+    case FilterField::Album:
+        sql = "SELECT DISTINCT album FROM tracks WHERE is_inbox = 0 AND album != '' ORDER BY LOWER(album)";
+        break;
+    case FilterField::AlbumType:
+        sql = "SELECT DISTINCT album_type FROM tracks WHERE is_inbox = 0 AND album_type != '' ORDER BY LOWER(album_type)";
+        break;
+    case FilterField::Title:
+        sql = "SELECT DISTINCT title FROM tracks WHERE is_inbox = 0 AND title != '' ORDER BY LOWER(title) LIMIT 5000";
+        break;
+    case FilterField::Format:
+        sql = "SELECT DISTINCT format FROM tracks WHERE is_inbox = 0 AND format != '' ORDER BY LOWER(format)";
+        break;
+    case FilterField::Year:
+        sql = "SELECT DISTINCT CAST(year AS TEXT) FROM tracks WHERE is_inbox = 0 AND year > 0 ORDER BY year DESC";
+        break;
+    case FilterField::Bitrate:
+        sql = "SELECT DISTINCT CAST(bitrate AS TEXT) FROM tracks WHERE is_inbox = 0 AND bitrate > 0 ORDER BY bitrate DESC";
+        break;
+    case FilterField::Rating:
+        return {"1", "2", "3", "4", "5"};
+    case FilterField::PlayCount:
+        sql = "SELECT DISTINCT CAST(play_count AS TEXT) FROM tracks WHERE is_inbox = 0 ORDER BY play_count DESC";
+        break;
+    case FilterField::DateAddedDaysAgo:
+        return {"7", "14", "30", "90", "365"};
+    case FilterField::IsCompilation:
+    default:
+        return {};
+    }
+
+    sqlite3_stmt* stmt = nullptr;
+    const QByteArray sqlUtf8 = sql.toUtf8();
+    if (sqlite3_prepare_v2(m_db, sqlUtf8.constData(), sqlUtf8.size(), &stmt, nullptr) == SQLITE_OK) {
+        while (sqlite3_step(stmt) == SQLITE_ROW) {
+            const QString v = colText(stmt, 0).trimmed();
+            if (!v.isEmpty()) out.append(v);
+        }
+        sqlite3_finalize(stmt);
+    }
+    return out;
+}
+
+bool Database::updateTrackPath(const QString& oldPath, const QString& newPath) {
+    QMutexLocker lock(&m_mutex);
+    const QByteArray oldUtf8 = oldPath.toUtf8();
+    const QByteArray newUtf8 = newPath.toUtf8();
+    sqlite3_exec(m_db, "BEGIN TRANSACTION;", nullptr, nullptr, nullptr);
+
+    auto runUpdate = [&](const char* sql) {
+        sqlite3_stmt* stmt = nullptr;
+        if (sqlite3_prepare_v2(m_db, sql, -1, &stmt, nullptr) == SQLITE_OK) {
+            sqlite3_bind_text(stmt, 1, newUtf8.constData(), newUtf8.size(), SQLITE_TRANSIENT);
+            sqlite3_bind_text(stmt, 2, oldUtf8.constData(), oldUtf8.size(), SQLITE_TRANSIENT);
+            sqlite3_step(stmt);
+            sqlite3_finalize(stmt);
+        }
+    };
+    runUpdate("UPDATE tracks SET path = ? WHERE path = ?");
+    runUpdate("UPDATE playlist_tracks SET track_path = ? WHERE track_path = ?");
+    runUpdate("UPDATE play_history SET track_path = ? WHERE track_path = ?");
+    runUpdate("UPDATE bookmarks SET track_path = ? WHERE track_path = ?");
+    runUpdate("UPDATE resume_positions SET track_path = ? WHERE track_path = ?");
+
+    sqlite3_exec(m_db, "COMMIT;", nullptr, nullptr, nullptr);
+    return true;
 }
 
 QString Database::buildSearchSql(const QString& searchText, QVariantList& bindValues) const {
@@ -1458,6 +1613,322 @@ QVector<Track> Database::queryTracksInFolder(const RuleGroup& rules,
         if (x.trackNumber != y.trackNumber) return x.trackNumber < y.trackNumber;
         return QFileInfo(x.path).fileName().compare(QFileInfo(y.path).fileName(), Qt::CaseInsensitive) < 0;
     });
+    return out;
+}
+
+bool Database::setArtHashForPaths(const QStringList& paths, const QString& artHash) {
+    if (paths.isEmpty()) return false;
+    QMutexLocker lock(&m_mutex);
+    sqlite3_exec(m_db, "BEGIN TRANSACTION;", nullptr, nullptr, nullptr);
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(m_db, "UPDATE tracks SET art_hash = ? WHERE path = ?", -1, &stmt, nullptr) != SQLITE_OK) {
+        sqlite3_exec(m_db, "ROLLBACK;", nullptr, nullptr, nullptr);
+        return false;
+    }
+    const QByteArray hashUtf8 = artHash.toUtf8();
+    for (const QString& p : paths) {
+        sqlite3_reset(stmt);
+        sqlite3_clear_bindings(stmt);
+        const QByteArray pathUtf8 = p.toUtf8();
+        sqlite3_bind_text(stmt, 1, hashUtf8.constData(), hashUtf8.size(), SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 2, pathUtf8.constData(), pathUtf8.size(), SQLITE_TRANSIENT);
+        sqlite3_step(stmt);
+    }
+    sqlite3_finalize(stmt);
+    sqlite3_exec(m_db, "COMMIT;", nullptr, nullptr, nullptr);
+    return true;
+}
+
+Database::LibraryStats Database::queryLibraryStats(int64_t sinceEpoch) const {
+    QMutexLocker lock(&m_mutex);
+    LibraryStats st;
+    sqlite3_stmt* stmt = nullptr;
+
+    if (sqlite3_prepare_v2(
+            m_db,
+            "SELECT COUNT(*), "
+            "       COUNT(DISTINCT LOWER(COALESCE(NULLIF(album,''),'Unknown Album')) || '|' || LOWER(COALESCE(NULLIF(album_artist,''), NULLIF(artist,''), 'Unknown'))), "
+            "       COUNT(DISTINCT LOWER(COALESCE(NULLIF(album_artist,''), NULLIF(artist,''), 'Unknown'))), "
+            "       COALESCE(SUM(duration_ms), 0) "
+            "FROM tracks WHERE is_inbox = 0",
+            -1, &stmt, nullptr) == SQLITE_OK) {
+        if (sqlite3_step(stmt) == SQLITE_ROW) {
+            st.totalTracks = sqlite3_column_int(stmt, 0);
+            st.totalAlbums = sqlite3_column_int(stmt, 1);
+            st.totalArtists = sqlite3_column_int(stmt, 2);
+            st.totalDurationMs = sqlite3_column_int64(stmt, 3);
+        }
+        sqlite3_finalize(stmt);
+    }
+
+    bool usedHistory = false;
+    if (sinceEpoch > 0) {
+        if (sqlite3_prepare_v2(m_db, "SELECT COUNT(*), COALESCE(SUM(duration_ms), 0) FROM play_history WHERE played_at >= ?", -1, &stmt, nullptr) == SQLITE_OK) {
+            sqlite3_bind_int64(stmt, 1, sinceEpoch);
+            if (sqlite3_step(stmt) == SQLITE_ROW) {
+                st.totalPlays = sqlite3_column_int(stmt, 0);
+                st.totalListenMs = sqlite3_column_int64(stmt, 1);
+                usedHistory = true;
+            }
+            sqlite3_finalize(stmt);
+        }
+    } else {
+        if (sqlite3_prepare_v2(m_db, "SELECT COUNT(*), COALESCE(SUM(duration_ms), 0) FROM play_history", -1, &stmt, nullptr) == SQLITE_OK) {
+            if (sqlite3_step(stmt) == SQLITE_ROW && sqlite3_column_int(stmt, 0) > 0) {
+                st.totalPlays = sqlite3_column_int(stmt, 0);
+                st.totalListenMs = sqlite3_column_int64(stmt, 1);
+                usedHistory = true;
+            }
+            sqlite3_finalize(stmt);
+        }
+        if (!usedHistory) {
+            if (sqlite3_prepare_v2(m_db, "SELECT COALESCE(SUM(play_count), 0), COALESCE(SUM(play_count * duration_ms), 0) FROM tracks WHERE is_inbox = 0", -1, &stmt, nullptr) == SQLITE_OK) {
+                if (sqlite3_step(stmt) == SQLITE_ROW) {
+                    st.totalPlays = sqlite3_column_int(stmt, 0);
+                    st.totalListenMs = sqlite3_column_int64(stmt, 1);
+                }
+                sqlite3_finalize(stmt);
+            }
+        }
+    }
+    return st;
+}
+
+QVector<Database::HistoryEntry> Database::queryPlayHistory(int limit) const {
+    QMutexLocker lock(&m_mutex);
+    QVector<HistoryEntry> out;
+    const char* sql =
+        "SELECT h.played_at, t.id, t.path, t.title, t.artist, t.album_artist, t.album, t.genre, t.year, "
+        "       t.track_number, t.disc_number, t.duration_ms, t.bitrate, t.sample_rate, "
+        "       t.format, t.rating, t.play_count, t.date_added, t.last_played, t.is_compilation, t.album_type, t.art_hash "
+        "FROM play_history h "
+        "JOIN tracks t ON t.path = h.track_path "
+        "ORDER BY h.played_at DESC LIMIT ?";
+
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(m_db, sql, -1, &stmt, nullptr) == SQLITE_OK) {
+        sqlite3_bind_int(stmt, 1, limit);
+        while (sqlite3_step(stmt) == SQLITE_ROW) {
+            HistoryEntry e;
+            e.playedAt = sqlite3_column_int64(stmt, 0);
+            Track& t = e.track;
+            t.id = sqlite3_column_int64(stmt, 1);
+            t.path = colText(stmt, 2);
+            t.title = colText(stmt, 3);
+            t.artist = colText(stmt, 4);
+            t.albumArtist = colText(stmt, 5);
+            t.album = colText(stmt, 6);
+            t.genre = colText(stmt, 7);
+            t.year = sqlite3_column_int(stmt, 8);
+            t.trackNumber = sqlite3_column_int(stmt, 9);
+            t.discNumber = sqlite3_column_int(stmt, 10);
+            t.durationMs = sqlite3_column_int64(stmt, 11);
+            t.bitrate = sqlite3_column_int(stmt, 12);
+            t.sampleRate = sqlite3_column_int(stmt, 13);
+            t.format = colText(stmt, 14);
+            t.rating = sqlite3_column_int(stmt, 15);
+            t.playCount = sqlite3_column_int(stmt, 16);
+            t.dateAdded = sqlite3_column_int64(stmt, 17);
+            t.lastPlayed = sqlite3_column_int64(stmt, 18);
+            t.isCompilation = sqlite3_column_int(stmt, 19) != 0;
+            t.albumType = colText(stmt, 20);
+            t.artHash = colText(stmt, 21);
+            out.append(e);
+        }
+        sqlite3_finalize(stmt);
+    }
+
+    if (out.isEmpty()) {
+        // Fallback to tracks.last_played for plays recorded prior to play_history
+        const char* fbSql =
+            "SELECT last_played, id, path, title, artist, album_artist, album, genre, year, "
+            "       track_number, disc_number, duration_ms, bitrate, sample_rate, "
+            "       format, rating, play_count, date_added, last_played, is_compilation, album_type, art_hash "
+            "FROM tracks WHERE is_inbox = 0 AND last_played > 0 "
+            "ORDER BY last_played DESC LIMIT ?";
+        if (sqlite3_prepare_v2(m_db, fbSql, -1, &stmt, nullptr) == SQLITE_OK) {
+            sqlite3_bind_int(stmt, 1, limit);
+            while (sqlite3_step(stmt) == SQLITE_ROW) {
+                HistoryEntry e;
+                e.playedAt = sqlite3_column_int64(stmt, 0);
+                Track& t = e.track;
+                t.id = sqlite3_column_int64(stmt, 1);
+                t.path = colText(stmt, 2);
+                t.title = colText(stmt, 3);
+                t.artist = colText(stmt, 4);
+                t.albumArtist = colText(stmt, 5);
+                t.album = colText(stmt, 6);
+                t.genre = colText(stmt, 7);
+                t.year = sqlite3_column_int(stmt, 8);
+                t.trackNumber = sqlite3_column_int(stmt, 9);
+                t.discNumber = sqlite3_column_int(stmt, 10);
+                t.durationMs = sqlite3_column_int64(stmt, 11);
+                t.bitrate = sqlite3_column_int(stmt, 12);
+                t.sampleRate = sqlite3_column_int(stmt, 13);
+                t.format = colText(stmt, 14);
+                t.rating = sqlite3_column_int(stmt, 15);
+                t.playCount = sqlite3_column_int(stmt, 16);
+                t.dateAdded = sqlite3_column_int64(stmt, 17);
+                t.lastPlayed = sqlite3_column_int64(stmt, 18);
+                t.isCompilation = sqlite3_column_int(stmt, 19) != 0;
+                t.albumType = colText(stmt, 20);
+                t.artHash = colText(stmt, 21);
+                out.append(e);
+            }
+            sqlite3_finalize(stmt);
+        }
+    }
+    return out;
+}
+
+QVector<Database::StatItem> Database::queryTopArtists(int64_t sinceEpoch, int limit) const {
+    QMutexLocker lock(&m_mutex);
+    QVector<StatItem> out;
+    sqlite3_stmt* stmt = nullptr;
+
+    const char* histSql =
+        "SELECT COALESCE(NULLIF(t.artist,''), NULLIF(t.album_artist,''), 'Unknown Artist') AS a, "
+        "       COUNT(*) AS plays, COALESCE(SUM(h.duration_ms), 0) "
+        "FROM play_history h JOIN tracks t ON t.path = h.track_path "
+        "WHERE h.played_at >= ? "
+        "GROUP BY LOWER(a) ORDER BY plays DESC LIMIT ?";
+    if (sqlite3_prepare_v2(m_db, histSql, -1, &stmt, nullptr) == SQLITE_OK) {
+        sqlite3_bind_int64(stmt, 1, sinceEpoch);
+        sqlite3_bind_int(stmt, 2, limit);
+        while (sqlite3_step(stmt) == SQLITE_ROW) {
+            out.append({colText(stmt, 0), QString(), sqlite3_column_int(stmt, 1), sqlite3_column_int64(stmt, 2)});
+        }
+        sqlite3_finalize(stmt);
+    }
+
+    if (out.isEmpty() && sinceEpoch == 0) {
+        const char* fbSql =
+            "SELECT COALESCE(NULLIF(artist,''), NULLIF(album_artist,''), 'Unknown Artist') AS a, "
+            "       SUM(play_count) AS plays, COALESCE(SUM(play_count * duration_ms), 0) "
+            "FROM tracks WHERE is_inbox = 0 AND play_count > 0 "
+            "GROUP BY LOWER(a) ORDER BY plays DESC LIMIT ?";
+        if (sqlite3_prepare_v2(m_db, fbSql, -1, &stmt, nullptr) == SQLITE_OK) {
+            sqlite3_bind_int(stmt, 1, limit);
+            while (sqlite3_step(stmt) == SQLITE_ROW) {
+                out.append({colText(stmt, 0), QString(), sqlite3_column_int(stmt, 1), sqlite3_column_int64(stmt, 2)});
+            }
+            sqlite3_finalize(stmt);
+        }
+    }
+    return out;
+}
+
+QVector<Database::StatItem> Database::queryTopAlbums(int64_t sinceEpoch, int limit) const {
+    QMutexLocker lock(&m_mutex);
+    QVector<StatItem> out;
+    sqlite3_stmt* stmt = nullptr;
+
+    const char* histSql =
+        "SELECT COALESCE(NULLIF(t.album,''), 'Unknown Album') AS alb, "
+        "       COALESCE(NULLIF(t.album_artist,''), NULLIF(t.artist,''), 'Unknown') AS art, "
+        "       COUNT(*) AS plays, COALESCE(SUM(h.duration_ms), 0) "
+        "FROM play_history h JOIN tracks t ON t.path = h.track_path "
+        "WHERE h.played_at >= ? "
+        "GROUP BY LOWER(alb), LOWER(art) ORDER BY plays DESC LIMIT ?";
+    if (sqlite3_prepare_v2(m_db, histSql, -1, &stmt, nullptr) == SQLITE_OK) {
+        sqlite3_bind_int64(stmt, 1, sinceEpoch);
+        sqlite3_bind_int(stmt, 2, limit);
+        while (sqlite3_step(stmt) == SQLITE_ROW) {
+            out.append({colText(stmt, 0), colText(stmt, 1), sqlite3_column_int(stmt, 2), sqlite3_column_int64(stmt, 3)});
+        }
+        sqlite3_finalize(stmt);
+    }
+
+    if (out.isEmpty() && sinceEpoch == 0) {
+        const char* fbSql =
+            "SELECT COALESCE(NULLIF(album,''), 'Unknown Album') AS alb, "
+            "       COALESCE(NULLIF(album_artist,''), NULLIF(artist,''), 'Unknown') AS art, "
+            "       SUM(play_count) AS plays, COALESCE(SUM(play_count * duration_ms), 0) "
+            "FROM tracks WHERE is_inbox = 0 AND play_count > 0 "
+            "GROUP BY LOWER(alb), LOWER(art) ORDER BY plays DESC LIMIT ?";
+        if (sqlite3_prepare_v2(m_db, fbSql, -1, &stmt, nullptr) == SQLITE_OK) {
+            sqlite3_bind_int(stmt, 1, limit);
+            while (sqlite3_step(stmt) == SQLITE_ROW) {
+                out.append({colText(stmt, 0), colText(stmt, 1), sqlite3_column_int(stmt, 2), sqlite3_column_int64(stmt, 3)});
+            }
+            sqlite3_finalize(stmt);
+        }
+    }
+    return out;
+}
+
+QVector<Database::StatItem> Database::queryTopTracks(int64_t sinceEpoch, int limit) const {
+    QMutexLocker lock(&m_mutex);
+    QVector<StatItem> out;
+    sqlite3_stmt* stmt = nullptr;
+
+    const char* histSql =
+        "SELECT COALESCE(NULLIF(t.title,''), 'Unknown') AS ttl, "
+        "       COALESCE(NULLIF(t.artist,''), 'Unknown') AS art, "
+        "       COUNT(*) AS plays, COALESCE(SUM(h.duration_ms), 0) "
+        "FROM play_history h JOIN tracks t ON t.path = h.track_path "
+        "WHERE h.played_at >= ? "
+        "GROUP BY t.path ORDER BY plays DESC LIMIT ?";
+    if (sqlite3_prepare_v2(m_db, histSql, -1, &stmt, nullptr) == SQLITE_OK) {
+        sqlite3_bind_int64(stmt, 1, sinceEpoch);
+        sqlite3_bind_int(stmt, 2, limit);
+        while (sqlite3_step(stmt) == SQLITE_ROW) {
+            out.append({colText(stmt, 0), colText(stmt, 1), sqlite3_column_int(stmt, 2), sqlite3_column_int64(stmt, 3)});
+        }
+        sqlite3_finalize(stmt);
+    }
+
+    if (out.isEmpty() && sinceEpoch == 0) {
+        const char* fbSql =
+            "SELECT COALESCE(NULLIF(title,''), 'Unknown'), COALESCE(NULLIF(artist,''), 'Unknown'), "
+            "       play_count, play_count * duration_ms "
+            "FROM tracks WHERE is_inbox = 0 AND play_count > 0 "
+            "ORDER BY play_count DESC LIMIT ?";
+        if (sqlite3_prepare_v2(m_db, fbSql, -1, &stmt, nullptr) == SQLITE_OK) {
+            sqlite3_bind_int(stmt, 1, limit);
+            while (sqlite3_step(stmt) == SQLITE_ROW) {
+                out.append({colText(stmt, 0), colText(stmt, 1), sqlite3_column_int(stmt, 2), sqlite3_column_int64(stmt, 3)});
+            }
+            sqlite3_finalize(stmt);
+        }
+    }
+    return out;
+}
+
+QVector<Database::StatItem> Database::queryTopGenres(int64_t sinceEpoch, int limit) const {
+    QMutexLocker lock(&m_mutex);
+    QVector<StatItem> out;
+    sqlite3_stmt* stmt = nullptr;
+
+    const char* histSql =
+        "SELECT COALESCE(NULLIF(t.genre,''), 'Unknown Genre') AS g, "
+        "       COUNT(*) AS plays, COALESCE(SUM(h.duration_ms), 0) "
+        "FROM play_history h JOIN tracks t ON t.path = h.track_path "
+        "WHERE h.played_at >= ? "
+        "GROUP BY LOWER(g) ORDER BY plays DESC LIMIT ?";
+    if (sqlite3_prepare_v2(m_db, histSql, -1, &stmt, nullptr) == SQLITE_OK) {
+        sqlite3_bind_int64(stmt, 1, sinceEpoch);
+        sqlite3_bind_int(stmt, 2, limit);
+        while (sqlite3_step(stmt) == SQLITE_ROW) {
+            out.append({colText(stmt, 0), QString(), sqlite3_column_int(stmt, 1), sqlite3_column_int64(stmt, 2)});
+        }
+        sqlite3_finalize(stmt);
+    }
+
+    if (out.isEmpty() && sinceEpoch == 0) {
+        const char* fbSql =
+            "SELECT COALESCE(NULLIF(genre,''), 'Unknown Genre') AS g, "
+            "       COUNT(*) AS cnt, COALESCE(SUM(duration_ms), 0) "
+            "FROM tracks WHERE is_inbox = 0 "
+            "GROUP BY LOWER(g) ORDER BY cnt DESC LIMIT ?";
+        if (sqlite3_prepare_v2(m_db, fbSql, -1, &stmt, nullptr) == SQLITE_OK) {
+            sqlite3_bind_int(stmt, 1, limit);
+            while (sqlite3_step(stmt) == SQLITE_ROW) {
+                out.append({colText(stmt, 0), "tracks in library", sqlite3_column_int(stmt, 1), sqlite3_column_int64(stmt, 2)});
+            }
+            sqlite3_finalize(stmt);
+        }
+    }
     return out;
 }
 

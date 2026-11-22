@@ -45,6 +45,8 @@ public:
     void setTrackRating(int64_t trackId, int rating);
     bool setAlbumType(const QString& album, const QString& albumArtist, bool isCompilation, const QString& albumType);
     QStringList distinctAlbumTypes() const;
+    QStringList distinctValuesForField(FilterField field) const;
+    bool updateTrackPath(const QString& oldPath, const QString& newPath);
 
     // Queries
     QVector<Album> queryAlbums(const RuleGroup& rules,
@@ -120,6 +122,35 @@ public:
 
     void saveResumePosition(const QString& trackPath, double positionSec);
     double loadResumePosition(const QString& trackPath) const;
+
+    // Cover Art
+    bool setArtHashForPaths(const QStringList& paths, const QString& artHash);
+
+    // Listening History & Statistics
+    struct HistoryEntry {
+        int64_t playedAt = 0;
+        Track track;
+    };
+    struct StatItem {
+        QString name;
+        QString sub;
+        int playCount = 0;
+        int64_t totalMs = 0;
+    };
+    struct LibraryStats {
+        int totalTracks = 0;
+        int totalAlbums = 0;
+        int totalArtists = 0;
+        int64_t totalDurationMs = 0;
+        int totalPlays = 0;
+        int64_t totalListenMs = 0;
+    };
+    LibraryStats queryLibraryStats(int64_t sinceEpoch = 0) const;
+    QVector<HistoryEntry> queryPlayHistory(int limit = 250) const;
+    QVector<StatItem> queryTopArtists(int64_t sinceEpoch = 0, int limit = 25) const;
+    QVector<StatItem> queryTopAlbums(int64_t sinceEpoch = 0, int limit = 25) const;
+    QVector<StatItem> queryTopTracks(int64_t sinceEpoch = 0, int limit = 30) const;
+    QVector<StatItem> queryTopGenres(int64_t sinceEpoch = 0, int limit = 20) const;
 
 private:
     bool initSchema();

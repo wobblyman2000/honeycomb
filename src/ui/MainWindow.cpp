@@ -1,7 +1,13 @@
 #include "MainWindow.h"
 #include "AppIcon.h"
+#include "AutoOrganizeDialog.h"
 #include "AutoTagDialog.h"
+#include "AutoTagFilenameDialog.h"
+#include "BatchTagToolsDialog.h"
+#include "ConvertDialog.h"
+#include "CoverArtDialog.h"
 #include "DeviceSyncDialog.h"
+#include "EqualizerDialog.h"
 #include "ReplayGainDialog.h"
 #include "RuleBuilderDialog.h"
 #include "ShortcutsDialog.h"
@@ -9,6 +15,7 @@
 #include "ThemeManager.h"
 
 #include <QActionGroup>
+#include <QProcess>
 #include <QApplication>
 #include <QCheckBox>
 #include <QColorDialog>
@@ -256,6 +263,7 @@ void MainWindow::setupUi() {
     leftLayout->addWidget(m_sidebarList, 1);
 
     auto* newColBtn = new QPushButton("+ New Collection / Smart Playlist", m_leftPane);
+    m_newColBtn = newColBtn;
     auto* plBtnRow = new QHBoxLayout();
     auto* newPlBtn = new QPushButton("+ New Playlist", m_leftPane);
     auto* importM3uBtn = new QPushButton("Import M3U...", m_leftPane);
@@ -263,10 +271,12 @@ void MainWindow::setupUi() {
     plBtnRow->addWidget(importM3uBtn);
     auto* folderBtnRow = new QHBoxLayout();
     auto* addFolderBtn = new QPushButton("Library Folders...", m_leftPane);
+    m_addFolderBtn = addFolderBtn;
     auto* inboxScanBtn = new QPushButton("Scan to Inbox...", m_leftPane);
     folderBtnRow->addWidget(addFolderBtn);
     folderBtnRow->addWidget(inboxScanBtn);
     auto* rescanBtn = new QPushButton("Rescan Library", m_leftPane);
+    m_rescanBtn = rescanBtn;
     auto* autoWatchChk = new QCheckBox("Auto-watch folders", m_leftPane);
     {
         QSettings s("Honeycomb", "Honeycomb");
@@ -480,9 +490,11 @@ void MainWindow::setupUi() {
     m_radioPage = new RadioPage(&m_db, m_viewStack);
     m_podcastPage = new PodcastPage(&m_db, m_viewStack);
     m_explorerPage = new MusicExplorerPage(&m_db, m_artCache, m_viewStack);
+    m_statsPage = new StatsHistoryPage(&m_db, m_viewStack);
     m_viewStack->addWidget(m_radioPage);
     m_viewStack->addWidget(m_podcastPage);
     m_viewStack->addWidget(m_explorerPage);
+    m_viewStack->addWidget(m_statsPage);
     connect(m_radioPage, &RadioPage::streamPlayRequested, this, [this](const Track& t) {
         playQueue({t}, 0);
     });
@@ -491,6 +503,9 @@ void MainWindow::setupUi() {
     });
     connect(m_explorerPage, &MusicExplorerPage::playTracksRequested, this, &MainWindow::playQueue);
     connect(m_explorerPage, &MusicExplorerPage::findArtistInLibraryRequested, this, &MainWindow::findArtist);
+    connect(m_statsPage, &StatsHistoryPage::playTracksRequested, this, &MainWindow::playQueue);
+    connect(m_statsPage, &StatsHistoryPage::findArtistRequested, this, &MainWindow::findArtist);
+    connect(m_statsPage, &StatsHistoryPage::findAlbumRequested, this, &MainWindow::findTrack);
     centerSplitter->addWidget(m_viewStack);
 
     // Inline Album Track Drawer (shown when clicking an album in AlbumCovers)
@@ -631,10 +646,52 @@ void MainWindow::setupUi() {
     m_queueList->setContextMenuPolicy(Qt::CustomContextMenu);
     queueTabLayout->addWidget(m_queueList, 1);
 
-    m_sidebarLyricsList = new QListWidget(m_rightTabs);
+    auto* lyricsTab = new QWidget(m_rightTabs);
+    auto* lyricsTabLayout = new QVBoxLayout(lyricsTab);
+    lyricsTabLayout->setContentsMargins(0, 6, 0, 0);
+    lyricsTabLayout->setSpacing(4);
+
+    auto* lyrHdrRow = new QHBoxLayout();
+    m_lyricsStatusLabel = new QLabel("", lyricsTab);
+    m_lyricsStatusLabel->setStyleSheet("color: #8c92a4; font-size: 11px;");
+    m_fetchLyricsBtn = new QPushButton("⬇ Fetch", lyricsTab);
+    m_fetchLyricsBtn->setToolTip("Download synced/plain lyrics from LRCLIB and save next to track");
+    m_autoLyricsBtn = new QPushButton("Auto", lyricsTab);
+    m_autoLyricsBtn->setCheckable(true);
+    m_autoLyricsBtn->setChecked(QSettings("Honeycomb", "Honeycomb").value("lyrics/autoFetch", false).toBool());
+    m_autoLyricsBtn->setToolTip("Automatically fetch missing lyrics from LRCLIB when a track starts");
+    lyrHdrRow->addWidget(m_lyricsStatusLabel, 1);
+    lyrHdrRow->addWidget(m_fetchLyricsBtn);
+    lyrHdrRow->addWidget(m_autoLyricsBtn);
+    lyricsTabLayout->addLayout(lyrHdrRow);
+
+    m_sidebarLyricsList = new QListWidget(lyricsTab);
     m_sidebarLyricsList->setWordWrap(true);
     m_sidebarLyricsList->setSelectionMode(QAbstractItemView::NoSelection);
     m_sidebarLyricsList->setFocusPolicy(Qt::NoFocus);
+    lyricsTabLayout->addWidget(m_sidebarLyricsList, 1);
+
+    m_lyricsFetcher = new LyricsFetcher(this);
+    connect(m_autoLyricsBtn, &QPushButton::toggled, this, [](bool on) {
+        QSettings("Honeycomb", "Honeycomb").setValue("lyrics/autoFetch", on);
+    });
+    connect(m_fetchLyricsBtn, &QPushButton::clicked, this, [this]() {
+        if (m_queueIndex >= 0 && m_queueIndex < m_queue.size()) {
+            m_lyricsStatusLabel->setText("Searching LRCLIB...");
+            m_lyricsFetcher->fetchForTrack(m_queue[m_queueIndex]);
+        }
+    });
+    connect(m_lyricsFetcher, &LyricsFetcher::lyricsFetched, this, [this](const QString& trackPath, bool synced, const QString&) {
+        if (m_queueIndex >= 0 && m_queueIndex < m_queue.size() && m_queue[m_queueIndex].path == trackPath) {
+            reloadCurrentLyrics();
+            m_lyricsStatusLabel->setText(synced ? "Synced (.lrc) saved" : "Plain (.txt) saved");
+        }
+    });
+    connect(m_lyricsFetcher, &LyricsFetcher::lyricsNotFound, this, [this](const QString& trackPath, const QString& msg) {
+        if (m_queueIndex >= 0 && m_queueIndex < m_queue.size() && m_queue[m_queueIndex].path == trackPath) {
+            m_lyricsStatusLabel->setText(msg);
+        }
+    });
 
     auto* detailsScroll = new QScrollArea(m_rightTabs);
     detailsScroll->setWidgetResizable(true);
@@ -646,8 +703,57 @@ void MainWindow::setupUi() {
     m_detailsLabel->setStyleSheet("color: #c4c8d4; font-size: 12px; padding: 8px;");
     detailsScroll->setWidget(m_detailsLabel);
 
+    auto* bioScroll = new QScrollArea(m_rightTabs);
+    bioScroll->setWidgetResizable(true);
+    bioScroll->setFrameShape(QFrame::NoFrame);
+    auto* bioContainer = new QWidget(bioScroll);
+    auto* bioLay = new QVBoxLayout(bioContainer);
+    bioLay->setContentsMargins(8, 8, 8, 8);
+    bioLay->setSpacing(8);
+    m_bioPhotoLabel = new QLabel(bioContainer);
+    m_bioPhotoLabel->setAlignment(Qt::AlignCenter);
+    m_bioPhotoLabel->setVisible(false);
+    m_bioTextLabel = new QLabel("Play a track to load artist biography & fanart.", bioContainer);
+    m_bioTextLabel->setWordWrap(true);
+    m_bioTextLabel->setAlignment(Qt::AlignTop | Qt::AlignLeft);
+    m_bioTextLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    m_bioTextLabel->setStyleSheet("color: #c4c8d4; font-size: 12px;");
+    bioLay->addWidget(m_bioPhotoLabel);
+    bioLay->addWidget(m_bioTextLabel, 1);
+    bioScroll->setWidget(bioContainer);
+
+    m_bioFetcher = new ArtistBioFetcher(this);
+    connect(m_bioFetcher, &ArtistBioFetcher::bioReady, this, [this](const ArtistBioInfo& info) {
+        if (m_bioPhotoLabel) {
+            if (!info.photo.isNull()) {
+                m_bioPhotoLabel->setPixmap(info.photo.scaled(240, 150, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+                m_bioPhotoLabel->setVisible(true);
+            } else {
+                m_bioPhotoLabel->setVisible(false);
+            }
+        }
+        if (m_bioTextLabel) {
+            QString meta;
+            if (!info.origin.isEmpty()) meta += "<b>Origin:</b> " + info.origin.toHtmlEscaped() + "<br>";
+            if (!info.style.isEmpty()) meta += "<b>Style:</b> " + info.style.toHtmlEscaped() + "<br>";
+            if (!meta.isEmpty()) meta += "<br>";
+            m_bioTextLabel->setText(QString("<b>%1</b><br>%2%3")
+                                        .arg(info.artist.toHtmlEscaped(), meta,
+                                             info.summary.toHtmlEscaped().replace("\n", "<br>")));
+        }
+        if (!info.fanart.isNull()) {
+            m_currentFanart = info.fanart;
+            if (m_theater) m_theater->setFanartBackdrop(m_currentFanart);
+        }
+    });
+    connect(m_bioFetcher, &ArtistBioFetcher::bioFailed, this, [this](const QString&, const QString& reason) {
+        if (m_bioPhotoLabel) m_bioPhotoLabel->setVisible(false);
+        if (m_bioTextLabel) m_bioTextLabel->setText(reason);
+    });
+
     m_rightTabs->addTab(queueTab, "Queue");
-    m_rightTabs->addTab(m_sidebarLyricsList, "Lyrics");
+    m_rightTabs->addTab(lyricsTab, "Lyrics");
+    m_rightTabs->addTab(bioScroll, "Bio");
     m_rightTabs->addTab(detailsScroll, "Details");
     rightLayout->addWidget(m_rightTabs, 1);
 
@@ -785,12 +891,16 @@ void MainWindow::setupUi() {
         QAction* shortcutsAct = panelsMenu->addAction("Keyboard Shortcuts...");
         connect(shortcutsAct, &QAction::triggered, this, &MainWindow::openShortcutsDialog);
 
+        m_actPartyMode = panelsMenu->addAction("Party Mode (Lock UI)...");
+        connect(m_actPartyMode, &QAction::triggered, this, &MainWindow::togglePartyMode);
+
         panelsMenu->addSeparator();
 
         QAction* resetLayoutAct = panelsMenu->addAction("Reset Default Layout");
         connect(resetLayoutAct, &QAction::triggered, this, [this]() {
             m_actLeftSidebar->setChecked(true);
             m_actRightSidebar->setChecked(true);
+            m_actAlphaBar->setChecked(true);
             m_actNpArt->setChecked(true);
             m_actWaveform->setChecked(true);
             m_actQueueLyrics->setChecked(true);
@@ -924,6 +1034,46 @@ void MainWindow::setupUi() {
     });
 
     audioMenu->addSeparator();
+    EqualizerDialog::applySavedEqualizer(m_audio);
+    QAction* eqAct = audioMenu->addAction("10-Band Equalizer...");
+    connect(eqAct, &QAction::triggered, this, &MainWindow::openEqualizer);
+
+    QMenu* speedMenu = audioMenu->addMenu("Playback Speed & Pitch");
+    auto* speedGroup = new QActionGroup(speedMenu);
+    const double savedSpeed = audioSettings.value("audio/speed", 1.0).toDouble();
+    const bool savedPitch = audioSettings.value("audio/pitchCorrection", true).toBool();
+    m_audio->setSpeed(savedSpeed);
+    m_audio->setPitchCorrection(savedPitch);
+    for (double sp : {0.5, 0.75, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0}) {
+        QAction* act = speedMenu->addAction(QString("%1×").arg(sp, 0, 'g', 3));
+        act->setCheckable(true);
+        act->setChecked(qAbs(savedSpeed - sp) < 0.01);
+        speedGroup->addAction(act);
+        connect(act, &QAction::triggered, this, [this, sp]() {
+            m_audio->setSpeed(sp);
+            QSettings("Honeycomb", "Honeycomb").setValue("audio/speed", sp);
+        });
+    }
+    speedMenu->addSeparator();
+    QAction* pitchAct = speedMenu->addAction("Preserve Pitch (Time-Stretch)");
+    pitchAct->setCheckable(true);
+    pitchAct->setChecked(savedPitch);
+    connect(pitchAct, &QAction::toggled, this, [this](bool on) {
+        m_audio->setPitchCorrection(on);
+        QSettings("Honeycomb", "Honeycomb").setValue("audio/pitchCorrection", on);
+    });
+
+    const bool savedSkipSil = audioSettings.value("audio/skipSilence", false).toBool();
+    m_audio->setSkipSilence(savedSkipSil);
+    QAction* skipSilAct = audioMenu->addAction("Skip Silence (Track Boundaries)");
+    skipSilAct->setCheckable(true);
+    skipSilAct->setChecked(savedSkipSil);
+    connect(skipSilAct, &QAction::toggled, this, [this](bool on) {
+        m_audio->setSkipSilence(on);
+        QSettings("Honeycomb", "Honeycomb").setValue("audio/skipSilence", on);
+    });
+
+    audioMenu->addSeparator();
     m_continueNextAlbum = audioSettings.value("playback/continueNextAlbum", false).toBool();
     QAction* nextAlbumAct = audioMenu->addAction("Continue to Next Album in Collection");
     nextAlbumAct->setCheckable(true);
@@ -931,6 +1081,15 @@ void MainWindow::setupUi() {
     connect(nextAlbumAct, &QAction::toggled, this, [this](bool on) {
         m_continueNextAlbum = on;
         QSettings("Honeycomb", "Honeycomb").setValue("playback/continueNextAlbum", on);
+    });
+
+    m_shuffleAlbums = audioSettings.value("playback/shuffleAlbums", false).toBool();
+    QAction* shuffleAlbAct = audioMenu->addAction("Shuffle Albums in Collection");
+    shuffleAlbAct->setCheckable(true);
+    shuffleAlbAct->setChecked(m_shuffleAlbums);
+    connect(shuffleAlbAct, &QAction::toggled, this, [this](bool on) {
+        m_shuffleAlbums = on;
+        QSettings("Honeycomb", "Honeycomb").setValue("playback/shuffleAlbums", on);
     });
 
     audioBtn->setMenu(audioMenu);
@@ -1008,6 +1167,19 @@ void MainWindow::setupUi() {
             if (m_queueIndex >= 0 && m_queueIndex < m_queue.size()) {
                 m_explorerPage->onNowPlayingTrackChanged(m_queue[m_queueIndex]);
             }
+            return;
+        }
+        if (id == "__stats__") {
+            m_viewingInbox = false;
+            if (m_inboxBar) m_inboxBar->setVisible(false);
+            if (m_trackTable) m_trackTable->setInboxMode(false);
+            m_activePlaylistId.clear();
+            m_activeCollectionId.clear();
+            closeAlbumDrawer();
+            m_statsPage->refresh();
+            m_viewStack->setCurrentWidget(m_statsPage);
+            updateStatusSelection("Listening History & Statistics");
+            updateCurrentTabTitle("Stats & History");
             return;
         }
         if (id == "__radio__") {
@@ -1207,6 +1379,39 @@ void MainWindow::setupUi() {
             }
         }
     });
+    connect(m_albumGrid, &AlbumGridView::autoTagFromFilenameAlbumRequested, this, [this](const Album& alb) {
+        for (const auto& c : m_collections) {
+            if (c.id == m_activeCollectionId) {
+                openAutoTagFromFilename(queryTracksForAlbum(c, alb));
+                break;
+            }
+        }
+    });
+    connect(m_albumGrid, &AlbumGridView::batchTagToolsAlbumRequested, this, [this](const Album& alb) {
+        for (const auto& c : m_collections) {
+            if (c.id == m_activeCollectionId) {
+                openBatchTagTools(queryTracksForAlbum(c, alb));
+                break;
+            }
+        }
+    });
+    connect(m_albumGrid, &AlbumGridView::organizeAlbumRequested, this, [this](const Album& alb) {
+        for (const auto& c : m_collections) {
+            if (c.id == m_activeCollectionId) {
+                openAutoOrganize(queryTracksForAlbum(c, alb));
+                break;
+            }
+        }
+    });
+    connect(m_albumGrid, &AlbumGridView::convertAlbumRequested, this, [this](const Album& alb) {
+        for (const auto& c : m_collections) {
+            if (c.id == m_activeCollectionId) {
+                openConverter(queryTracksForAlbum(c, alb));
+                break;
+            }
+        }
+    });
+    connect(m_albumGrid, &AlbumGridView::searchCoverArtRequested, this, &MainWindow::openCoverArtSearch);
     connect(m_albumGrid, &AlbumGridView::analyzeReplayGainAlbumRequested, this, [this](const Album& alb) {
         for (const auto& c : m_collections) {
             if (c.id == m_activeCollectionId) {
@@ -1316,6 +1521,10 @@ void MainWindow::setupUi() {
     });
     connect(m_trackTable, &TrackTableView::editTagsRequested, this, &MainWindow::openTagEditor);
     connect(m_trackTable, &TrackTableView::autoTagTracksRequested, this, &MainWindow::openAutoTagger);
+    connect(m_trackTable, &TrackTableView::autoTagFromFilenameRequested, this, &MainWindow::openAutoTagFromFilename);
+    connect(m_trackTable, &TrackTableView::batchTagToolsRequested, this, &MainWindow::openBatchTagTools);
+    connect(m_trackTable, &TrackTableView::organizeTracksRequested, this, &MainWindow::openAutoOrganize);
+    connect(m_trackTable, &TrackTableView::convertTracksRequested, this, &MainWindow::openConverter);
     connect(m_trackTable, &TrackTableView::analyzeReplayGainTracksRequested, this, &MainWindow::openReplayGainScanner);
     connect(m_trackTable, &TrackTableView::groupAsSinglesChartRequested, this, &MainWindow::groupTracksAsSinglesChart);
     connect(m_trackTable, &TrackTableView::addToPlaylistRequested, this, [this](const QString& plId, const QStringList& paths) {
@@ -1477,6 +1686,11 @@ void MainWindow::loadCollectionsSidebar() {
         expItem->setData(Qt::UserRole, "__explorer__");
         expItem->setData(Qt::UserRole + 1, false);
         m_sidebarList->addItem(expItem);
+
+        auto* statsItem = new QListWidgetItem("  📊 Stats & History");
+        statsItem->setData(Qt::UserRole, "__stats__");
+        statsItem->setData(Qt::UserRole + 1, false);
+        m_sidebarList->addItem(statsItem);
     }
 
     addHeader("COLLECTIONS");
@@ -1945,6 +2159,10 @@ void MainWindow::findArtist(const QString& artist) {
     if (artist.isEmpty()) return;
     closeAlbumDrawer();
     m_searchEdit->setText(artist);
+    if (m_activeCollectionId.isEmpty() && m_activePlaylistId.isEmpty() && !m_viewingInbox && !m_collections.isEmpty()) {
+        activateCollection(m_collections.first().id);
+        return;
+    }
     refreshCurrentView(true);
 }
 
@@ -1952,11 +2170,15 @@ void MainWindow::findTrack(const QString& title) {
     if (title.isEmpty()) return;
     closeAlbumDrawer();
     m_searchEdit->setText(title);
+    if (m_activeCollectionId.isEmpty() && m_activePlaylistId.isEmpty() && !m_viewingInbox && !m_collections.isEmpty()) {
+        activateCollection(m_collections.first().id);
+        return;
+    }
     refreshCurrentView(true);
 }
 
 void MainWindow::openTagEditor(const QVector<Track>& tracks) {
-    if (tracks.isEmpty()) return;
+    if (!checkPartyModeAllowed() || tracks.isEmpty()) return;
     TagEditorDialog dlg(tracks, &m_db, m_artCache, m_artCacheDir, this);
     if (dlg.exec() == QDialog::Accepted && dlg.hasChanges()) {
         const auto& updated = dlg.updatedTracks();
@@ -1980,6 +2202,77 @@ void MainWindow::openTagEditor(const QVector<Track>& tracks) {
         refreshQueueWidget();
         refreshCurrentView(true);
     }
+}
+
+void MainWindow::openAutoTagFromFilename(const QVector<Track>& tracks) {
+    if (!checkPartyModeAllowed() || tracks.isEmpty()) return;
+    AutoTagFilenameDialog dlg(tracks, this);
+    if (dlg.exec() == QDialog::Accepted) {
+        m_db.upsertTracks(dlg.updatedTracks());
+        refreshCurrentView(true);
+    }
+}
+
+void MainWindow::openCoverArtSearch(const Album& album) {
+    Collection active;
+    for (const auto& c : m_collections) {
+        if (c.id == m_activeCollectionId) {
+            active = c;
+            break;
+        }
+    }
+    const QVector<Track> tracks = queryTracksForAlbum(active, album);
+    QString folder;
+    if (!album.folderPath.isEmpty()) {
+        folder = album.folderPath;
+    } else if (!album.firstTrackPath.isEmpty()) {
+        folder = QFileInfo(album.firstTrackPath).absolutePath();
+    } else if (!tracks.isEmpty()) {
+        folder = QFileInfo(tracks.first().path).absolutePath();
+    }
+
+    CoverArtDialog dlg(album.albumArtist, album.album, folder, m_artCacheDir, this);
+    if (dlg.exec() == QDialog::Accepted && !dlg.appliedArtHash().isEmpty()) {
+        const QString newHash = dlg.appliedArtHash();
+        QStringList paths;
+        paths.reserve(tracks.size());
+        for (const Track& t : tracks) paths.append(t.path);
+        m_db.setArtHashForPaths(paths, newHash);
+
+        for (Track& q : m_queue) {
+            if (paths.contains(q.path)) q.artHash = newHash;
+        }
+        if (m_queueIndex >= 0 && m_queueIndex < m_queue.size() && paths.contains(m_queue[m_queueIndex].path)) {
+            updateNowPlayingPanel(m_queue[m_queueIndex]);
+        }
+        refreshCurrentView(false);
+    }
+}
+
+void MainWindow::reloadCurrentLyrics() {
+    if (m_queueIndex < 0 || m_queueIndex >= m_queue.size()) return;
+    const Track& t = m_queue[m_queueIndex];
+
+    m_currentLyrics = loadLyricsForTrack(t.path);
+    m_sidebarActiveLyric = -1;
+    m_sidebarLyricsList->clear();
+    if (m_currentLyrics.lines.isEmpty()) {
+        auto* item = new QListWidgetItem("No lyrics found.\n\nClick '⬇ Fetch' to download from LRCLIB, or place a .lrc file next to the track.");
+        item->setForeground(QColor("#8c92a4"));
+        item->setTextAlignment(Qt::AlignCenter);
+        m_sidebarLyricsList->addItem(item);
+        if (m_lyricsStatusLabel) m_lyricsStatusLabel->setText("");
+    } else {
+        for (const auto& l : m_currentLyrics.lines) {
+            auto* item = new QListWidgetItem(l.text.isEmpty() ? " " : l.text);
+            item->setForeground(m_currentLyrics.isSynced ? QColor("#8c92a4") : QColor("#e8eaf0"));
+            m_sidebarLyricsList->addItem(item);
+        }
+        if (m_lyricsStatusLabel) {
+            m_lyricsStatusLabel->setText(m_currentLyrics.isSynced ? "Synced" : "Plain");
+        }
+    }
+    if (m_theater) m_theater->setTrack(t, m_currentLyrics);
 }
 
 void MainWindow::setupTrayAndMpris(const QString& artCacheDir) {
@@ -2170,7 +2463,7 @@ void MainWindow::playNext() {
         if (m_queueIndex + 1 < m_queue.size()) {
             playTrackAtIndex(m_queueIndex + 1);
         }
-    } else if (m_continueNextAlbum && playNextAlbumInCollection()) {
+    } else if ((m_continueNextAlbum || m_shuffleAlbums) && playNextAlbumInCollection()) {
         return;
     } else if (m_repeat) {
         playTrackAtIndex(0);
@@ -2236,12 +2529,19 @@ bool MainWindow::playNextAlbumInCollection() {
             }
         }
     }
-    if (curIdx < 0) return false;
+    if (curIdx < 0 && !m_shuffleAlbums) return false;
 
-    int nextIdx = curIdx + 1;
-    if (nextIdx >= albums.size()) {
-        if (!m_repeat) return false;
-        nextIdx = 0;
+    int nextIdx = 0;
+    if (m_shuffleAlbums && albums.size() > 1) {
+        do {
+            nextIdx = QRandomGenerator::global()->bounded(albums.size());
+        } while (nextIdx == curIdx);
+    } else {
+        nextIdx = curIdx + 1;
+        if (nextIdx >= albums.size()) {
+            if (!m_repeat) return false;
+            nextIdx = 0;
+        }
     }
 
     const Album& nextAlb = albums[nextIdx];
@@ -2313,23 +2613,20 @@ void MainWindow::updateNowPlayingPanel(const Track& t) {
             .arg(t.path.toHtmlEscaped()));
     }
 
-    m_currentLyrics = loadLyricsForTrack(t.path);
-    m_sidebarActiveLyric = -1;
-    m_sidebarLyricsList->clear();
-    if (m_currentLyrics.lines.isEmpty()) {
-        auto* item = new QListWidgetItem("No lyrics found.\n\nPlace a .lrc file next to the track or embed a LYRICS tag.");
-        item->setForeground(QColor("#8c92a4"));
-        item->setTextAlignment(Qt::AlignCenter);
-        m_sidebarLyricsList->addItem(item);
-    } else {
-        for (const auto& l : m_currentLyrics.lines) {
-            auto* item = new QListWidgetItem(l.text.isEmpty() ? " " : l.text);
-            item->setForeground(m_currentLyrics.isSynced ? QColor("#8c92a4") : QColor("#e8eaf0"));
-            m_sidebarLyricsList->addItem(item);
-        }
+    reloadCurrentLyrics();
+    if (m_currentLyrics.lines.isEmpty() && m_autoLyricsBtn && m_autoLyricsBtn->isChecked() && m_lyricsFetcher) {
+        if (m_lyricsStatusLabel) m_lyricsStatusLabel->setText("Auto-fetching...");
+        m_lyricsFetcher->fetchForTrack(t);
     }
-
-    if (m_theater) m_theater->setTrack(t, m_currentLyrics);
+    const QString bioArtist = !t.artist.isEmpty() ? t.artist : t.albumArtist;
+    if (m_bioFetcher && bioArtist.compare(m_lastBioArtist, Qt::CaseInsensitive) != 0) {
+        m_lastBioArtist = bioArtist;
+        m_currentFanart = QPixmap();
+        if (m_bioTextLabel) m_bioTextLabel->setText(QString("Loading biography for %1...").arg(bioArtist));
+        m_bioFetcher->fetchArtist(bioArtist);
+    } else if (!m_currentFanart.isNull() && m_theater) {
+        m_theater->setFanartBackdrop(m_currentFanart);
+    }
     if (m_miniPlayer) m_miniPlayer->setTrack(t);
 }
 
@@ -2373,6 +2670,7 @@ void MainWindow::enterTheaterMode() {
     }
     if (m_queueIndex >= 0 && m_queueIndex < m_queue.size()) {
         m_theater->setTrack(m_queue[m_queueIndex], m_currentLyrics);
+        if (!m_currentFanart.isNull()) m_theater->setFanartBackdrop(m_currentFanart);
     }
     m_theater->setPlaybackState(activePlaybackState());
     m_theater->showFullScreen();
@@ -2463,7 +2761,7 @@ void MainWindow::onAddMusicFolder() {
 
 void MainWindow::onNewCollection() {
     Collection blank;
-    RuleBuilderDialog dlg(blank, this);
+    RuleBuilderDialog dlg(blank, &m_db, this);
     if (dlg.exec() == QDialog::Accepted) {
         Collection created = dlg.resultCollection();
         m_db.saveCollection(created);
@@ -2557,7 +2855,7 @@ void MainWindow::onExportM3U(const QString& playlistId) {
 void MainWindow::onEditCurrentCollection() {
     for (const auto& c : m_collections) {
         if (c.id == m_activeCollectionId && !c.isSystem) {
-            RuleBuilderDialog dlg(c, this);
+            RuleBuilderDialog dlg(c, &m_db, this);
             if (dlg.exec() == QDialog::Accepted) {
                 Collection updated = dlg.resultCollection();
                 m_db.saveCollection(updated);
@@ -2935,6 +3233,9 @@ void MainWindow::rebuildLibraryMenu() {
     m_libraryMenu->addSeparator();
     connect(m_libraryMenu->addAction("Manage Library Folders..."), &QAction::triggered, this, &MainWindow::openLibraryFoldersDialog);
     connect(m_libraryMenu->addAction("Sync to USB / Portable Device..."), &QAction::triggered, this, &MainWindow::openDeviceSyncDialog);
+    m_libraryMenu->addSeparator();
+    connect(m_libraryMenu->addAction("Backup Library & Settings..."), &QAction::triggered, this, &MainWindow::backupLibrary);
+    connect(m_libraryMenu->addAction("Restore Library from Backup..."), &QAction::triggered, this, &MainWindow::restoreLibrary);
 }
 
 void MainWindow::switchLibrary(const QString& id) {
@@ -3270,6 +3571,7 @@ void MainWindow::saveCurrentTabState() {
     st.isRadio = (m_viewStack && m_viewStack->currentWidget() == m_radioPage);
     st.isPodcasts = (m_viewStack && m_viewStack->currentWidget() == m_podcastPage);
     st.isExplorer = (m_viewStack && m_viewStack->currentWidget() == m_explorerPage);
+    st.isStats = (m_viewStack && m_viewStack->currentWidget() == m_statsPage);
     st.searchText = m_searchEdit ? m_searchEdit->text() : QString();
     st.title = m_browseTabs->tabText(idx);
 }
@@ -3331,12 +3633,168 @@ void MainWindow::restoreBrowseTab(int index) {
         m_viewingInbox = false;
         if (m_inboxBar) m_inboxBar->setVisible(false);
         m_viewStack->setCurrentWidget(m_explorerPage);
+    } else if (st.isStats) {
+        m_viewingInbox = false;
+        if (m_inboxBar) m_inboxBar->setVisible(false);
+        m_statsPage->refresh();
+        m_viewStack->setCurrentWidget(m_statsPage);
     } else if (!st.playlistId.isEmpty()) {
         activatePlaylist(st.playlistId);
     } else if (!st.collectionId.isEmpty()) {
         activateCollection(st.collectionId);
     }
     m_switchingTab = false;
+}
+
+bool MainWindow::checkPartyModeAllowed() {
+    if (!m_partyMode) return true;
+    QMessageBox::information(this, "Party Mode Active",
+                             "Editing and library management are locked while Party Mode is active.\n"
+                             "Unlock via Panels ▾ → Unlock Party Mode...");
+    return false;
+}
+
+void MainWindow::togglePartyMode() {
+    if (!m_partyMode) {
+        bool ok = false;
+        const QString pin = QInputDialog::getText(
+            this, "Enable Party Mode (Kiosk Lock)",
+            "Enter a PIN to lock editing, tagging, and library management\n"
+            "(guests can still browse and queue music):",
+            QLineEdit::Password, "", &ok).trimmed();
+        if (!ok || pin.isEmpty()) return;
+
+        m_partyMode = true;
+        m_partyPin = pin;
+        if (m_actPartyMode) m_actPartyMode->setText("Unlock Party Mode...");
+        if (m_libraryBtn) m_libraryBtn->setEnabled(false);
+        if (m_editColBtn) m_editColBtn->setEnabled(false);
+        if (m_newColBtn) m_newColBtn->setEnabled(false);
+        if (m_addFolderBtn) m_addFolderBtn->setEnabled(false);
+        if (m_rescanBtn) m_rescanBtn->setEnabled(false);
+        updateStatusSelection("Party Mode LOCKED — Browse & Queue enabled");
+    } else {
+        bool ok = false;
+        const QString pin = QInputDialog::getText(
+            this, "Unlock Party Mode",
+            "Enter Party Mode PIN to unlock:",
+            QLineEdit::Password, "", &ok).trimmed();
+        if (!ok) return;
+        if (pin != m_partyPin) {
+            QMessageBox::warning(this, "Incorrect PIN", "That PIN does not match.");
+            return;
+        }
+        m_partyMode = false;
+        m_partyPin.clear();
+        if (m_actPartyMode) m_actPartyMode->setText("Party Mode (Lock UI)...");
+        if (m_libraryBtn) m_libraryBtn->setEnabled(true);
+        if (m_editColBtn) m_editColBtn->setEnabled(true);
+        if (m_newColBtn) m_newColBtn->setEnabled(true);
+        if (m_addFolderBtn) m_addFolderBtn->setEnabled(true);
+        if (m_rescanBtn) m_rescanBtn->setEnabled(true);
+        updateStatusSelection("Party Mode unlocked");
+    }
+}
+
+void MainWindow::openBatchTagTools(const QVector<Track>& tracks) {
+    if (!checkPartyModeAllowed() || tracks.isEmpty()) return;
+    BatchTagToolsDialog dlg(tracks, this);
+    if (dlg.exec() == QDialog::Accepted) {
+        m_db.upsertTracks(dlg.updatedTracks());
+        refreshCurrentView(true);
+    }
+}
+
+void MainWindow::openAutoOrganize(const QVector<Track>& tracks) {
+    if (!checkPartyModeAllowed() || tracks.isEmpty()) return;
+    const QStringList folders = m_db.libraryFolders();
+    const QString defRoot = !folders.isEmpty()
+                                ? folders.first()
+                                : QStandardPaths::writableLocation(QStandardPaths::MusicLocation);
+    AutoOrganizeDialog dlg(tracks, &m_db, defRoot, this);
+    if (dlg.exec() == QDialog::Accepted && dlg.movedCount() > 0) {
+        refreshCurrentView(true);
+    }
+}
+
+void MainWindow::openConverter(const QVector<Track>& tracks) {
+    if (!checkPartyModeAllowed() || tracks.isEmpty()) return;
+    ConvertDialog dlg(tracks, this);
+    dlg.exec();
+}
+
+void MainWindow::openEqualizer() {
+    EqualizerDialog dlg(m_audio, this);
+    dlg.exec();
+}
+
+void MainWindow::backupLibrary() {
+    if (!checkPartyModeAllowed()) return;
+    const QString defName = QString("honeycomb-backup-%1.tar.gz")
+                                .arg(QDateTime::currentDateTime().toString("yyyyMMdd-HHmm"));
+    const QString dest = QFileDialog::getSaveFileName(
+        this, "Backup Library & Settings",
+        QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation) + "/" + defName,
+        "Backup Archive (*.tar.gz)");
+    if (dest.isEmpty()) return;
+
+    // Collect DB files in m_dataDir (exclude art_cache to keep backup fast and compact)
+    QStringList items;
+    QDir dataDir(m_dataDir);
+    for (const QString& f : dataDir.entryList({"*.db", "*.db-wal", "*.db-shm"}, QDir::Files)) {
+        items.append(f);
+    }
+    if (items.isEmpty()) {
+        QMessageBox::warning(this, "Backup Library", "No database files found to back up.");
+        return;
+    }
+
+    QStringList args = {"-czf", dest, "-C", m_dataDir};
+    args.append(items);
+    const int rc = QProcess::execute("tar", args);
+    if (rc == 0) {
+        QMessageBox::information(this, "Backup Complete",
+                                 QString("Library database, collections, playlists, ratings, and history backed up to:\n%1").arg(dest));
+    } else {
+        QMessageBox::warning(this, "Backup Failed", "Could not create tar.gz backup archive.");
+    }
+}
+
+void MainWindow::restoreLibrary() {
+    if (!checkPartyModeAllowed()) return;
+    const QString archive = QFileDialog::getOpenFileName(
+        this, "Restore Library from Backup",
+        QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation),
+        "Backup Archive (*.tar.gz)");
+    if (archive.isEmpty()) return;
+
+    const auto ans = QMessageBox::question(
+        this, "Restore Library",
+        "Restoring from this backup will replace your current Honeycomb database(s).\nContinue?",
+        QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel);
+    if (ans != QMessageBox::Yes) return;
+
+    activeStop();
+    m_db.close();
+
+    const int rc = QProcess::execute("tar", {"-xzf", archive, "-C", m_dataDir});
+    QString activeDb = m_dataDir + "/honeycomb.db";
+    for (const auto& p : m_libraries) {
+        if (p.id == m_activeLibraryId) {
+            activeDb = p.dbPath;
+            break;
+        }
+    }
+    m_db.open(activeDb);
+    loadCollectionsSidebar();
+    if (!m_collections.isEmpty()) activateCollection(m_collections.first().id);
+    m_scanStatusLabel->setText(QString("%1 tracks in library").arg(m_db.trackCount()));
+
+    if (rc == 0) {
+        QMessageBox::information(this, "Restore Complete", "Library restored successfully!");
+    } else {
+        QMessageBox::warning(this, "Restore Warning", "tar reported an error while extracting the backup.");
+    }
 }
 
 } // namespace honeycomb

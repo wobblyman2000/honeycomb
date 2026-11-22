@@ -170,6 +170,140 @@ Track scanFile(const QFileInfo& fi, const QString& artCacheDir, QHash<QString, Q
     return t;
 }
 
+double parseCueTimestamp(const QString& ts) {
+    const QStringList parts = ts.trimmed().split(':');
+    if (parts.size() != 3) return 0.0;
+    const int mins = parts[0].toInt();
+    const int secs = parts[1].toInt();
+    const int frames = parts[2].toInt(); // 75 frames per second
+    return mins * 60.0 + secs + (frames / 75.0);
+}
+
+QString extractCueQuoted(const QString& line) {
+    const int q1 = line.indexOf('"');
+    const int q2 = line.lastIndexOf('"');
+    if (q1 >= 0 && q2 > q1) {
+        return line.mid(q1 + 1, q2 - q1 - 1).trimmed();
+    }
+    const int sp = line.indexOf(' ');
+    return sp >= 0 ? line.mid(sp + 1).trimmed() : QString();
+}
+
+QVector<Track> parseCueSheet(const QFileInfo& cueFi,
+                             const QString& artCacheDir,
+                             QHash<QString, QString>& dirArtCache,
+                             QSet<QString>& referencedAudioFiles) {
+    QVector<Track> result;
+    QFile f(cueFi.absoluteFilePath());
+    if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) return result;
+
+    QString albumTitle;
+    QString albumArtist;
+    QString albumGenre;
+    int albumYear = 0;
+
+    struct CueEntry {
+        QString audioFile;
+        int trackNum = 0;
+        QString title;
+        QString artist;
+        double startSec = 0.0;
+    };
+    QVector<CueEntry> entries;
+    QString currentFile;
+    bool inTrack = false;
+
+    QTextStream in(&f);
+    while (!in.atEnd()) {
+        const QString line = in.readLine().trimmed();
+        if (line.isEmpty()) continue;
+
+        if (line.startsWith("REM GENRE ", Qt::CaseInsensitive)) {
+            albumGenre = extractCueQuoted(line.mid(4));
+        } else if (line.startsWith("REM DATE ", Qt::CaseInsensitive)) {
+            albumYear = extractCueQuoted(line.mid(4)).left(4).toInt();
+        } else if (line.startsWith("FILE ", Qt::CaseInsensitive)) {
+            const QString fname = extractCueQuoted(line);
+            const QString candidate = cueFi.dir().filePath(fname);
+            if (QFileInfo::exists(candidate)) {
+                currentFile = QFileInfo(candidate).absoluteFilePath();
+            } else {
+                // Fallback: match same stem with .flac / .wav / .ape / .wv
+                const QString stem = QFileInfo(fname).completeBaseName();
+                currentFile.clear();
+                for (const char* ext : {"flac", "wav", "ape", "wv", "mp3", "m4a"}) {
+                    const QString alt = cueFi.dir().filePath(stem + "." + ext);
+                    if (QFileInfo::exists(alt)) {
+                        currentFile = QFileInfo(alt).absoluteFilePath();
+                        break;
+                    }
+                }
+            }
+        } else if (line.startsWith("TRACK ", Qt::CaseInsensitive)) {
+            const QStringList toks = line.split(' ', Qt::SkipEmptyParts);
+            if (toks.size() >= 2 && !currentFile.isEmpty()) {
+                CueEntry e;
+                e.audioFile = currentFile;
+                e.trackNum = toks[1].toInt();
+                entries.append(e);
+                inTrack = true;
+            }
+        } else if (line.startsWith("TITLE ", Qt::CaseInsensitive)) {
+            const QString val = extractCueQuoted(line);
+            if (inTrack && !entries.isEmpty()) entries.last().title = val;
+            else albumTitle = val;
+        } else if (line.startsWith("PERFORMER ", Qt::CaseInsensitive)) {
+            const QString val = extractCueQuoted(line);
+            if (inTrack && !entries.isEmpty()) entries.last().artist = val;
+            else albumArtist = val;
+        } else if (line.startsWith("INDEX 01 ", Qt::CaseInsensitive)) {
+            if (inTrack && !entries.isEmpty()) {
+                entries.last().startSec = parseCueTimestamp(line.mid(9));
+            }
+        }
+    }
+
+    if (entries.isEmpty()) return result;
+
+    // Cache base audio properties per referenced file
+    QHash<QString, Track> baseInfo;
+    for (const auto& e : entries) {
+        if (!baseInfo.contains(e.audioFile)) {
+            referencedAudioFiles.insert(e.audioFile);
+            baseInfo.insert(e.audioFile, scanFile(QFileInfo(e.audioFile), artCacheDir, dirArtCache));
+        }
+    }
+
+    for (int i = 0; i < entries.size(); ++i) {
+        const auto& e = entries[i];
+        const Track& base = baseInfo[e.audioFile];
+        double endSec = 0.0;
+        if (i + 1 < entries.size() && entries[i + 1].audioFile == e.audioFile) {
+            endSec = entries[i + 1].startSec;
+        } else if (base.durationMs > 0) {
+            endSec = base.durationMs / 1000.0;
+        }
+
+        Track t = base;
+        t.path = QString("%1#cue=%2,%3")
+                     .arg(e.audioFile)
+                     .arg(e.startSec, 0, 'f', 3)
+                     .arg(endSec, 0, 'f', 3);
+        t.trackNumber = e.trackNum;
+        t.title = !e.title.isEmpty() ? e.title : QString("Track %1").arg(e.trackNum);
+        t.artist = !e.artist.isEmpty() ? e.artist : albumArtist;
+        t.albumArtist = !albumArtist.isEmpty() ? albumArtist : t.artist;
+        t.album = !albumTitle.isEmpty() ? albumTitle : cueFi.completeBaseName();
+        if (!albumGenre.isEmpty()) t.genre = albumGenre;
+        if (albumYear > 0) t.year = albumYear;
+        if (endSec > e.startSec) {
+            t.durationMs = static_cast<int64_t>((endSec - e.startSec) * 1000.0);
+        }
+        result.append(t);
+    }
+    return result;
+}
+
 } // namespace
 
 LibraryScanner::LibraryScanner(Database* db, const QString& artCacheDir, QObject* parent)
@@ -247,6 +381,10 @@ void LibraryScanner::startScan(const QStringList& folders, bool toInbox) {
         QSet<QString> seenPaths;
         QStringList scannedRoots;
 
+        QSet<QString> cueReferencedAudio;
+        QVector<QFileInfo> cueFiles;
+        QVector<QFileInfo> audioFiles;
+
         for (const QString& root : folders) {
             if (m_cancel.load()) break;
             if (!QDir(root).exists()) continue;
@@ -256,21 +394,45 @@ void LibraryScanner::startScan(const QStringList& folders, bool toInbox) {
             while (it.hasNext() && !m_cancel.load()) {
                 it.next();
                 const QFileInfo fi = it.fileInfo();
-                if (!isAudioExtension(fi.suffix())) continue;
-
-                seenPaths.insert(fi.absoluteFilePath());
-                batch.append(scanFile(fi, m_artCacheDir, dirArtCache));
-                ++totalCount;
-
-                if (batch.size() >= 100) {
-                    if (toInbox) m_db->upsertTracksToInbox(batch);
-                    else m_db->upsertTracks(batch);
-                    batch.clear();
-                    QMetaObject::invokeMethod(this, [this, totalCount, name = fi.fileName()]() {
-                        emit scanProgress(totalCount, name);
-                    }, Qt::QueuedConnection);
+                const QString ext = fi.suffix().toLower();
+                if (ext == "cue") {
+                    cueFiles.append(fi);
+                } else if (isAudioExtension(ext)) {
+                    audioFiles.append(fi);
                 }
             }
+        }
+
+        auto flushBatch = [&](const QString& label) {
+            if (batch.size() >= 100) {
+                if (toInbox) m_db->upsertTracksToInbox(batch);
+                else m_db->upsertTracks(batch);
+                batch.clear();
+                QMetaObject::invokeMethod(this, [this, totalCount, label]() {
+                    emit scanProgress(totalCount, label);
+                }, Qt::QueuedConnection);
+            }
+        };
+
+        for (const QFileInfo& cueFi : cueFiles) {
+            if (m_cancel.load()) break;
+            const auto cueTracks = parseCueSheet(cueFi, m_artCacheDir, dirArtCache, cueReferencedAudio);
+            for (const Track& ct : cueTracks) {
+                seenPaths.insert(ct.path);
+                batch.append(ct);
+                ++totalCount;
+                flushBatch(cueFi.fileName());
+            }
+        }
+
+        for (const QFileInfo& fi : audioFiles) {
+            if (m_cancel.load()) break;
+            if (cueReferencedAudio.contains(fi.absoluteFilePath())) continue;
+
+            seenPaths.insert(fi.absoluteFilePath());
+            batch.append(scanFile(fi, m_artCacheDir, dirArtCache));
+            ++totalCount;
+            flushBatch(fi.fileName());
         }
 
         if (!batch.isEmpty()) {
