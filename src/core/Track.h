@@ -26,6 +26,7 @@ struct Track {
     int64_t lastPlayed = 0;
     bool isCompilation = false;
     QString albumType;
+    QString mood;
     QString artHash;
 };
 

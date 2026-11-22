@@ -23,9 +23,11 @@
 #include <QDesktopServices>
 #include <QDialogButtonBox>
 #include <QDir>
+#include <QDirIterator>
 #include <QFile>
 #include <QFileDialog>
 #include <QFormLayout>
+#include <QMimeData>
 #include <QUrl>
 #include <QHBoxLayout>
 #include <QHeaderView>
@@ -141,6 +143,12 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
             m_scrobble->sendScrobble(m_queue[m_queueIndex], m_trackStartedEpoch);
         }
 
+        // A/B Loop
+        if (m_loopA >= 0.0 && m_loopB > m_loopA && pos >= m_loopB) {
+            activeSeekSeconds(m_loopA);
+        }
+        if (m_spectrum) m_spectrum->setPositionSeconds(pos);
+
         // Auto-save resume position for long files (>= 10 min) or podcasts
         if (m_queueIndex >= 0 && m_queueIndex < m_queue.size() &&
             (m_currentDurationSec >= 600.0 || m_queue[m_queueIndex].format == "PODCAST") &&
@@ -158,6 +166,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
         if (m_mpris) m_mpris->setPlaybackState(st);
         if (m_theater) m_theater->setPlaybackState(st);
         if (m_miniPlayer) m_miniPlayer->setPlaybackState(st);
+        if (m_spectrum) m_spectrum->setPlaying(st == AudioEngine::State::Playing);
     };
 
     auto onTrackDone = [this]() {
@@ -224,6 +233,43 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
 
     m_castDiscovery->refresh();
 
+    // Phone / LAN Web Remote Control
+    m_webRemote = new WebRemoteServer(this);
+    m_webRemote->setStatusProvider([this]() {
+        WebRemoteServer::StatusSnapshot snap;
+        snap.playing = (activePlaybackState() == AudioEngine::State::Playing);
+        snap.positionSec = m_currentPosSec;
+        snap.durationSec = m_currentDurationSec;
+        snap.volume = m_volumeSlider ? m_volumeSlider->value() : 80;
+        snap.queueIndex = m_queueIndex;
+        snap.queue = m_queue;
+        if (m_queueIndex >= 0 && m_queueIndex < m_queue.size()) {
+            const Track& cur = m_queue[m_queueIndex];
+            snap.title = cur.title;
+            snap.artist = cur.artist;
+            snap.album = cur.album;
+            snap.artFilePath = artFileForHash(cur.artHash);
+        }
+        return snap;
+    });
+    m_webRemote->setSearchProvider([this](const QString& q) {
+        return m_db.queryTracks(RuleGroup{}, q, SortOrder::AlbumArtistYear, QString(), QString(), 40);
+    });
+    connect(m_webRemote, &WebRemoteServer::playPauseRequested, this, &MainWindow::activeTogglePause);
+    connect(m_webRemote, &WebRemoteServer::nextRequested, this, &MainWindow::playNext);
+    connect(m_webRemote, &WebRemoteServer::prevRequested, this, &MainWindow::playPrev);
+    connect(m_webRemote, &WebRemoteServer::volumeChangeRequested, this, [this](int v) {
+        if (m_volumeSlider) m_volumeSlider->setValue(v);
+    });
+    connect(m_webRemote, &WebRemoteServer::playQueueIndexRequested, this, &MainWindow::playTrackAtIndex);
+    connect(m_webRemote, &WebRemoteServer::playTrackPathRequested, this, [this](const QString& path) {
+        const auto tracks = m_db.queryTracksByPaths({path});
+        if (!tracks.isEmpty()) playQueue(tracks, 0);
+    });
+
+    setAcceptDrops(true);
+    restoreSession();
+
     m_scanStatusLabel->setText(QString("%1 tracks in library").arg(m_db.trackCount()));
 }
 
@@ -237,6 +283,7 @@ void MainWindow::setupUi() {
     rootLayout->setSpacing(0);
 
     auto* mainSplitter = new QSplitter(Qt::Horizontal, central);
+    m_mainSplitter = mainSplitter;
     rootLayout->addWidget(mainSplitter, 1);
 
     // --- LEFT SIDEBAR ---
@@ -260,6 +307,9 @@ void MainWindow::setupUi() {
 
     m_sidebarList = new QListWidget(m_leftPane);
     m_sidebarList->setContextMenuPolicy(Qt::CustomContextMenu);
+    m_sidebarList->setAcceptDrops(true);
+    m_sidebarList->viewport()->setAcceptDrops(true);
+    m_sidebarList->viewport()->installEventFilter(this);
     leftLayout->addWidget(m_sidebarList, 1);
 
     auto* newColBtn = new QPushButton("+ New Collection / Smart Playlist", m_leftPane);
@@ -491,10 +541,12 @@ void MainWindow::setupUi() {
     m_podcastPage = new PodcastPage(&m_db, m_viewStack);
     m_explorerPage = new MusicExplorerPage(&m_db, m_artCache, m_viewStack);
     m_statsPage = new StatsHistoryPage(&m_db, m_viewStack);
+    m_folderPage = new FolderTreePage(&m_db, m_artCache, m_viewStack);
     m_viewStack->addWidget(m_radioPage);
     m_viewStack->addWidget(m_podcastPage);
     m_viewStack->addWidget(m_explorerPage);
     m_viewStack->addWidget(m_statsPage);
+    m_viewStack->addWidget(m_folderPage);
     connect(m_radioPage, &RadioPage::streamPlayRequested, this, [this](const Track& t) {
         playQueue({t}, 0);
     });
@@ -506,6 +558,67 @@ void MainWindow::setupUi() {
     connect(m_statsPage, &StatsHistoryPage::playTracksRequested, this, &MainWindow::playQueue);
     connect(m_statsPage, &StatsHistoryPage::findArtistRequested, this, &MainWindow::findArtist);
     connect(m_statsPage, &StatsHistoryPage::findAlbumRequested, this, &MainWindow::findTrack);
+    {
+        auto* ft = m_folderPage->trackTable();
+        connect(ft, &TrackTableView::trackActivated, this, &MainWindow::playQueue);
+        connect(ft, &TrackTableView::trackPlayNextRequested, this, &MainWindow::playNextTrack);
+        connect(ft, &TrackTableView::trackQueueRequested, this, &MainWindow::enqueueTrack);
+        connect(ft, &TrackTableView::editTagsRequested, this, &MainWindow::openTagEditor);
+        connect(ft, &TrackTableView::autoTagTracksRequested, this, &MainWindow::openAutoTagger);
+        connect(ft, &TrackTableView::autoTagFromFilenameRequested, this, &MainWindow::openAutoTagFromFilename);
+        connect(ft, &TrackTableView::batchTagToolsRequested, this, &MainWindow::openBatchTagTools);
+        connect(ft, &TrackTableView::organizeTracksRequested, this, &MainWindow::openAutoOrganize);
+        connect(ft, &TrackTableView::convertTracksRequested, this, &MainWindow::openConverter);
+        connect(ft, &TrackTableView::analyzeReplayGainTracksRequested, this, &MainWindow::openReplayGainScanner);
+        connect(ft, &TrackTableView::groupAsSinglesChartRequested, this, &MainWindow::groupTracksAsSinglesChart);
+
+        auto* fg = m_folderPage->albumGrid();
+        connect(fg, &AlbumGridView::albumClicked, this, &MainWindow::openAlbumDrawer);
+        connect(fg, &AlbumGridView::albumActivated, this, [this](const Album& alb) {
+            playQueue(m_folderPage->tracksForAlbum(alb), 0);
+        });
+        connect(fg, &AlbumGridView::albumPlayNextRequested, this, [this](const Album& alb) {
+            playNextTracks(m_folderPage->tracksForAlbum(alb));
+        });
+        connect(fg, &AlbumGridView::albumQueueRequested, this, [this](const Album& alb) {
+            for (const auto& t : m_folderPage->tracksForAlbum(alb)) enqueueTrack(t);
+        });
+        connect(fg, &AlbumGridView::editAlbumTagsRequested, this, [this](const Album& alb) {
+            openTagEditor(m_folderPage->tracksForAlbum(alb));
+        });
+        connect(fg, &AlbumGridView::autoTagAlbumRequested, this, [this](const Album& alb) {
+            openAutoTagger(m_folderPage->tracksForAlbum(alb));
+        });
+        connect(fg, &AlbumGridView::autoTagFromFilenameAlbumRequested, this, [this](const Album& alb) {
+            openAutoTagFromFilename(m_folderPage->tracksForAlbum(alb));
+        });
+        connect(fg, &AlbumGridView::batchTagToolsAlbumRequested, this, [this](const Album& alb) {
+            openBatchTagTools(m_folderPage->tracksForAlbum(alb));
+        });
+        connect(fg, &AlbumGridView::organizeAlbumRequested, this, [this](const Album& alb) {
+            openAutoOrganize(m_folderPage->tracksForAlbum(alb));
+        });
+        connect(fg, &AlbumGridView::convertAlbumRequested, this, [this](const Album& alb) {
+            openConverter(m_folderPage->tracksForAlbum(alb));
+        });
+        connect(fg, &AlbumGridView::searchCoverArtRequested, this, &MainWindow::openCoverArtSearch);
+        connect(fg, &AlbumGridView::analyzeReplayGainAlbumRequested, this, [this](const Album& alb) {
+            openReplayGainScanner(m_folderPage->tracksForAlbum(alb));
+        });
+        connect(fg, &AlbumGridView::findArtistRequested, this, &MainWindow::findArtist);
+        connect(fg, &AlbumGridView::artworkSizeChanged, this, [this](int val) {
+            m_artZoomSlider->blockSignals(true);
+            m_artZoomSlider->setValue(val);
+            m_artZoomSlider->blockSignals(false);
+        });
+
+        auto* fat = m_folderPage->albumTracks();
+        connect(fat, &AlbumTracksView::trackActivated, this, &MainWindow::playQueue);
+        connect(fat, &AlbumTracksView::trackPlayNextRequested, this, &MainWindow::playNextTrack);
+        connect(fat, &AlbumTracksView::trackQueueRequested, this, &MainWindow::enqueueTrack);
+        connect(fat, &AlbumTracksView::findArtistRequested, this, &MainWindow::findArtist);
+        connect(fat, &AlbumTracksView::findTrackRequested, this, &MainWindow::findTrack);
+    }
     centerSplitter->addWidget(m_viewStack);
 
     // Inline Album Track Drawer (shown when clicking an album in AlbumCovers)
@@ -616,6 +729,9 @@ void MainWindow::setupUi() {
     connect(m_waveform, &WaveformWidget::seekRequested, this, &MainWindow::activeSeekSeconds);
     rightLayout->addWidget(m_waveform);
 
+    m_spectrum = new SpectrumWidget(m_rightPane);
+    rightLayout->addWidget(m_spectrum);
+
     m_rightTabs = new QTabWidget(m_rightPane);
     auto* queueTab = new QWidget(m_rightTabs);
     auto* queueTabLayout = new QVBoxLayout(queueTab);
@@ -644,6 +760,21 @@ void MainWindow::setupUi() {
 
     m_queueList = new QListWidget(queueTab);
     m_queueList->setContextMenuPolicy(Qt::CustomContextMenu);
+    m_queueList->setDragDropMode(QAbstractItemView::InternalMove);
+    m_queueList->setDefaultDropAction(Qt::MoveAction);
+    connect(m_queueList->model(), &QAbstractItemModel::rowsMoved, this,
+            [this](const QModelIndex&, int start, int, const QModelIndex&, int dest) {
+                if (start < 0 || start >= m_queue.size()) return;
+                int target = (dest > start) ? (dest - 1) : dest;
+                target = qBound(0, target, m_queue.size() - 1);
+                if (start == target) return;
+                const Track moved = m_queue.takeAt(start);
+                m_queue.insert(target, moved);
+                if (m_queueIndex == start) m_queueIndex = target;
+                else if (start < m_queueIndex && target >= m_queueIndex) --m_queueIndex;
+                else if (start > m_queueIndex && target <= m_queueIndex) ++m_queueIndex;
+                refreshQueueWidget();
+            });
     queueTabLayout->addWidget(m_queueList, 1);
 
     auto* lyricsTab = new QWidget(m_rightTabs);
@@ -784,14 +915,17 @@ void MainWindow::setupUi() {
         const bool showRight = uiSettings.value("ui/panels/rightSidebar", true).toBool();
         const bool showNpArt = uiSettings.value("ui/panels/npArt", true).toBool();
         const bool showWaveform = uiSettings.value("ui/panels/waveform", true).toBool();
+        const bool showSpectrum = uiSettings.value("ui/panels/spectrum", true).toBool();
         const bool showQueueLyrics = uiSettings.value("ui/panels/queueLyrics", true).toBool();
         const bool showStatusBar = uiSettings.value("ui/panels/statusBar", true).toBool();
         const bool showAlphaBar = uiSettings.value("ui/panels/alphaBar", true).toBool();
+        m_notifyTrackChange = uiSettings.value("ui/notifyTrackChange", true).toBool();
 
         m_leftPane->setVisible(showLeft);
         m_rightPane->setVisible(showRight);
         m_npArtLabel->setVisible(showNpArt);
         m_waveform->setVisible(showWaveform);
+        m_spectrum->setVisible(showSpectrum);
         m_rightTabs->setVisible(showQueueLyrics);
         m_statusBar->setVisible(showStatusBar);
         m_alphaBar->setVisible(showAlphaBar);
@@ -853,12 +987,28 @@ void MainWindow::setupUi() {
             QSettings("Honeycomb", "Honeycomb").setValue("ui/panels/waveform", on);
         });
 
+        m_actSpectrum = panelsMenu->addAction("Spectrum Visualizer");
+        m_actSpectrum->setCheckable(true);
+        m_actSpectrum->setChecked(showSpectrum);
+        connect(m_actSpectrum, &QAction::toggled, this, [this](bool on) {
+            m_spectrum->setVisible(on);
+            QSettings("Honeycomb", "Honeycomb").setValue("ui/panels/spectrum", on);
+        });
+
         m_actQueueLyrics = panelsMenu->addAction("Queue / Lyrics / Details Tabs");
         m_actQueueLyrics->setCheckable(true);
         m_actQueueLyrics->setChecked(showQueueLyrics);
         connect(m_actQueueLyrics, &QAction::toggled, this, [this](bool on) {
             m_rightTabs->setVisible(on);
             QSettings("Honeycomb", "Honeycomb").setValue("ui/panels/queueLyrics", on);
+        });
+
+        m_actNotify = panelsMenu->addAction("Track-Change Desktop Notifications");
+        m_actNotify->setCheckable(true);
+        m_actNotify->setChecked(m_notifyTrackChange);
+        connect(m_actNotify, &QAction::toggled, this, [this](bool on) {
+            m_notifyTrackChange = on;
+            QSettings("Honeycomb", "Honeycomb").setValue("ui/notifyTrackChange", on);
         });
 
         panelsMenu->addSeparator();
@@ -1092,6 +1242,10 @@ void MainWindow::setupUi() {
         QSettings("Honeycomb", "Honeycomb").setValue("playback/shuffleAlbums", on);
     });
 
+    audioMenu->addSeparator();
+    m_actWebRemote = audioMenu->addAction("Phone / LAN Web Remote (Port 8765)...");
+    connect(m_actWebRemote, &QAction::triggered, this, &MainWindow::toggleWebRemote);
+
     audioBtn->setMenu(audioMenu);
 
     m_castBtn = new QPushButton("Cast ▾", transportBar);
@@ -1103,6 +1257,11 @@ void MainWindow::setupUi() {
         rebuildCastMenu();
     });
     rebuildCastMenu();
+
+    m_abLoopBtn = new QPushButton("A-B", transportBar);
+    m_abLoopBtn->setFixedWidth(38);
+    m_abLoopBtn->setToolTip("A/B Loop: click to set A, click again to set B, click a 3rd time to clear");
+    connect(m_abLoopBtn, &QPushButton::clicked, this, &MainWindow::cycleAbLoop);
 
     m_transportTrackLabel = new QLabel("Not Playing", transportBar);
     m_transportTrackLabel->setStyleSheet("color: #e0e3ec; font-size: 12px; font-weight: 600;");
@@ -1119,6 +1278,7 @@ void MainWindow::setupUi() {
     tLayout->addWidget(m_playPauseBtn);
     tLayout->addWidget(nextBtn);
     tLayout->addWidget(m_repeatBtn);
+    tLayout->addWidget(m_abLoopBtn);
     tLayout->addWidget(m_transportTrackLabel);
     tLayout->addWidget(m_seekSlider, 1);
     tLayout->addWidget(m_timeLabel);
@@ -1180,6 +1340,24 @@ void MainWindow::setupUi() {
             m_viewStack->setCurrentWidget(m_statsPage);
             updateStatusSelection("Listening History & Statistics");
             updateCurrentTabTitle("Stats & History");
+            return;
+        }
+        if (id == "__folders__") {
+            m_viewingInbox = false;
+            if (m_inboxBar) m_inboxBar->setVisible(false);
+            if (m_trackTable) m_trackTable->setInboxMode(false);
+            m_activePlaylistId.clear();
+            m_activeCollectionId.clear();
+            closeAlbumDrawer();
+            const auto mode = static_cast<ViewMode>(m_viewModeCombo->currentData().toInt());
+            m_folderPage->setViewMode(mode);
+            m_folderPage->setArtworkSize(m_artZoomSlider->value());
+            m_folderPage->setGroupByFolder(m_groupByFolderBtn && m_groupByFolderBtn->isChecked());
+            m_artZoomSlider->setVisible(mode == ViewMode::AlbumCovers);
+            m_folderPage->refreshRoots();
+            m_viewStack->setCurrentWidget(m_folderPage);
+            updateStatusSelection("Folder Tree Browser");
+            updateCurrentTabTitle("Folders");
             return;
         }
         if (id == "__radio__") {
@@ -1290,8 +1468,9 @@ void MainWindow::setupUi() {
         saveCurrentCollectionViewState();
         refreshCurrentView(on);
     });
-    connect(m_groupByFolderBtn, &QPushButton::toggled, this, [this](bool) {
+    connect(m_groupByFolderBtn, &QPushButton::toggled, this, [this](bool on) {
         closeAlbumDrawer();
+        if (m_folderPage) m_folderPage->setGroupByFolder(on);
         saveCurrentCollectionViewState();
         refreshCurrentView(false);
     });
@@ -1300,6 +1479,12 @@ void MainWindow::setupUi() {
     });
 
     connect(m_viewModeCombo, &QComboBox::currentIndexChanged, this, [this](int) {
+        const auto mode = static_cast<ViewMode>(m_viewModeCombo->currentData().toInt());
+        if (m_folderPage) m_folderPage->setViewMode(mode);
+        if (m_viewStack->currentWidget() == m_folderPage) {
+            m_artZoomSlider->setVisible(mode == ViewMode::AlbumCovers);
+            if (mode != ViewMode::AlbumCovers) closeAlbumDrawer();
+        }
         saveCurrentCollectionViewState();
         refreshCurrentView(false);
     });
@@ -1309,6 +1494,7 @@ void MainWindow::setupUi() {
     });
     connect(m_artZoomSlider, &QSlider::valueChanged, this, [this](int val) {
         m_albumGrid->setArtworkSize(val);
+        if (m_folderPage) m_folderPage->setArtworkSize(val);
         saveCurrentCollectionViewState();
     });
     connect(m_albumGrid, &AlbumGridView::artworkSizeChanged, this, [this](int val) {
@@ -1691,6 +1877,11 @@ void MainWindow::loadCollectionsSidebar() {
         statsItem->setData(Qt::UserRole, "__stats__");
         statsItem->setData(Qt::UserRole + 1, false);
         m_sidebarList->addItem(statsItem);
+
+        auto* folderItem = new QListWidgetItem("  📁 Folders");
+        folderItem->setData(Qt::UserRole, "__folders__");
+        folderItem->setData(Qt::UserRole + 1, false);
+        m_sidebarList->addItem(folderItem);
     }
 
     addHeader("COLLECTIONS");
@@ -1807,7 +1998,11 @@ RuleGroup MainWindow::effectiveRules(const Collection& active) const {
     if (m_colBrowser->isVisible()) {
         const QString g = m_colBrowser->selectedGenre();
         if (!g.isEmpty()) {
-            combined.conditions.append({FilterField::Genre, FilterOp::Is, g == "Unknown Genre" ? "" : g});
+            if (g == "Unknown Genre") {
+                combined.conditions.append({FilterField::Genre, FilterOp::Is, ""});
+            } else {
+                combined.conditions.append({FilterField::Genre, FilterOp::Contains, g});
+            }
         }
         const QString aa = m_colBrowser->selectedAlbumArtist();
         if (!aa.isEmpty()) {
@@ -2028,7 +2223,11 @@ void MainWindow::openAlbumDrawer(const Album& album) {
     }
 
     m_drawerAlbum = album;
-    m_drawerTracks = queryTracksForAlbum(active, album);
+    if (m_viewStack && m_viewStack->currentWidget() == m_folderPage && m_folderPage) {
+        m_drawerTracks = m_folderPage->tracksForAlbum(album);
+    } else {
+        m_drawerTracks = queryTracksForAlbum(active, album);
+    }
     if (album.folderPath.isEmpty()) {
         std::sort(m_drawerTracks.begin(), m_drawerTracks.end(), [](const Track& x, const Track& y) {
             if (x.discNumber != y.discNumber) return x.discNumber < y.discNumber;
@@ -2234,9 +2433,15 @@ void MainWindow::openCoverArtSearch(const Album& album) {
     CoverArtDialog dlg(album.albumArtist, album.album, folder, m_artCacheDir, this);
     if (dlg.exec() == QDialog::Accepted && !dlg.appliedArtHash().isEmpty()) {
         const QString newHash = dlg.appliedArtHash();
+        const bool doEmbed = dlg.embedInFiles() && !dlg.appliedImageBytes().isEmpty();
         QStringList paths;
         paths.reserve(tracks.size());
-        for (const Track& t : tracks) paths.append(t.path);
+        for (const Track& t : tracks) {
+            paths.append(t.path);
+            if (doEmbed && !t.path.contains("#cue=") && !t.path.startsWith("http", Qt::CaseInsensitive)) {
+                writeEmbeddedCoverArt(t.path, false, dlg.appliedImageBytes(), "image/jpeg");
+            }
+        }
         m_db.setArtHashForPaths(paths, newHash);
 
         for (Track& q : m_queue) {
@@ -2340,6 +2545,13 @@ void MainWindow::playTrackAtIndex(int index) {
     const Track& t = m_queue[m_queueIndex];
     m_currentPosSec = 0.0;
     m_lastResumeSavedSec = 0.0;
+    m_loopA = -1.0;
+    m_loopB = -1.0;
+    if (m_waveform) m_waveform->setLoopRange(-1.0, -1.0);
+    if (m_abLoopBtn) {
+        m_abLoopBtn->setText("A-B");
+        m_abLoopBtn->setStyleSheet("");
+    }
     const double resumeSec = m_db.loadResumePosition(t.path);
     if (m_castingActive) {
         m_cast->playTrack(t, artFileForHash(t.artHash), resumeSec > 5.0 ? resumeSec : 0.0);
@@ -2362,6 +2574,7 @@ void MainWindow::playTrackAtIndex(int index) {
     if (m_scrobble) m_scrobble->sendNowPlaying(t);
     if (m_explorerPage) m_explorerPage->onNowPlayingTrackChanged(t);
     updateNowPlayingPanel(t);
+    notifyTrackChange(t);
     if (m_autoDj) {
         fillAutoDjQueue(false);
     }
@@ -3572,6 +3785,7 @@ void MainWindow::saveCurrentTabState() {
     st.isPodcasts = (m_viewStack && m_viewStack->currentWidget() == m_podcastPage);
     st.isExplorer = (m_viewStack && m_viewStack->currentWidget() == m_explorerPage);
     st.isStats = (m_viewStack && m_viewStack->currentWidget() == m_statsPage);
+    st.isFolders = (m_viewStack && m_viewStack->currentWidget() == m_folderPage);
     st.searchText = m_searchEdit ? m_searchEdit->text() : QString();
     st.title = m_browseTabs->tabText(idx);
 }
@@ -3638,6 +3852,11 @@ void MainWindow::restoreBrowseTab(int index) {
         if (m_inboxBar) m_inboxBar->setVisible(false);
         m_statsPage->refresh();
         m_viewStack->setCurrentWidget(m_statsPage);
+    } else if (st.isFolders) {
+        m_viewingInbox = false;
+        if (m_inboxBar) m_inboxBar->setVisible(false);
+        m_folderPage->refreshRoots();
+        m_viewStack->setCurrentWidget(m_folderPage);
     } else if (!st.playlistId.isEmpty()) {
         activatePlaylist(st.playlistId);
     } else if (!st.collectionId.isEmpty()) {
@@ -3794,6 +4013,217 @@ void MainWindow::restoreLibrary() {
         QMessageBox::information(this, "Restore Complete", "Library restored successfully!");
     } else {
         QMessageBox::warning(this, "Restore Warning", "tar reported an error while extracting the backup.");
+    }
+}
+
+void MainWindow::closeEvent(QCloseEvent* event) {
+    saveSession();
+    QMainWindow::closeEvent(event);
+}
+
+void MainWindow::saveSession() {
+    QSettings s("Honeycomb", "Honeycomb");
+    s.setValue("session/geometry", saveGeometry());
+    if (m_mainSplitter) s.setValue("session/splitter", m_mainSplitter->saveState());
+    s.setValue("session/activeCollectionId", m_activeCollectionId);
+    s.setValue("session/activePlaylistId", m_activePlaylistId);
+    s.setValue("session/queueIndex", m_queueIndex);
+    s.setValue("session/positionSec", m_currentPosSec);
+
+    QStringList qPaths;
+    qPaths.reserve(m_queue.size());
+    for (const Track& t : m_queue) qPaths.append(t.path);
+    s.setValue("session/queuePaths", qPaths);
+}
+
+void MainWindow::restoreSession() {
+    QSettings s("Honeycomb", "Honeycomb");
+    const QByteArray geom = s.value("session/geometry").toByteArray();
+    if (!geom.isEmpty()) restoreGeometry(geom);
+    const QByteArray split = s.value("session/splitter").toByteArray();
+    if (!split.isEmpty() && m_mainSplitter) m_mainSplitter->restoreState(split);
+
+    const QString savedPl = s.value("session/activePlaylistId").toString();
+    const QString savedCol = s.value("session/activeCollectionId").toString();
+    if (!savedPl.isEmpty()) {
+        activatePlaylist(savedPl);
+    } else if (!savedCol.isEmpty()) {
+        activateCollection(savedCol);
+    }
+
+    const QStringList qPaths = s.value("session/queuePaths").toStringList();
+    if (!qPaths.isEmpty()) {
+        const auto restored = m_db.queryTracksByPaths(qPaths);
+        if (!restored.isEmpty()) {
+            m_queue = restored;
+            m_queueIndex = qBound(0, s.value("session/queueIndex", 0).toInt(), static_cast<int>(m_queue.size()) - 1);
+            refreshQueueWidget();
+            updateNowPlayingPanel(m_queue[m_queueIndex]);
+        }
+    }
+}
+
+void MainWindow::dragEnterEvent(QDragEnterEvent* event) {
+    if (event->mimeData() && event->mimeData()->hasUrls()) {
+        event->acceptProposedAction();
+    }
+}
+
+void MainWindow::dropEvent(QDropEvent* event) {
+    if (!event->mimeData() || !event->mimeData()->hasUrls()) return;
+    static const QStringList audioExts = {
+        "flac", "mp3", "ogg", "opus", "m4a", "mp4", "aac", "wav", "wv", "ape", "wma", "aiff"
+    };
+
+    QStringList droppedFiles;
+    for (const QUrl& u : event->mimeData()->urls()) {
+        if (!u.isLocalFile()) continue;
+        const QFileInfo fi(u.toLocalFile());
+        if (fi.isDir()) {
+            QDirIterator it(fi.absoluteFilePath(), QDir::Files, QDirIterator::Subdirectories);
+            while (it.hasNext()) {
+                it.next();
+                if (audioExts.contains(it.fileInfo().suffix().toLower())) {
+                    droppedFiles.append(it.fileInfo().absoluteFilePath());
+                }
+            }
+        } else if (audioExts.contains(fi.suffix().toLower())) {
+            droppedFiles.append(fi.absoluteFilePath());
+        }
+    }
+    if (droppedFiles.isEmpty()) return;
+
+    // Look up existing DB tracks first; build ad-hoc Track entries for external files
+    const auto existing = m_db.queryTracksByPaths(droppedFiles);
+    QHash<QString, Track> byPath;
+    for (const Track& t : existing) byPath.insert(t.path, t);
+
+    QVector<Track> toPlay;
+    toPlay.reserve(droppedFiles.size());
+    for (const QString& p : droppedFiles) {
+        if (byPath.contains(p)) {
+            toPlay.append(byPath.value(p));
+        } else {
+            Track t;
+            t.path = p;
+            t.title = QFileInfo(p).completeBaseName();
+            t.format = QFileInfo(p).suffix().toUpper();
+            toPlay.append(t);
+        }
+    }
+    if (!toPlay.isEmpty()) {
+        playQueue(toPlay, 0);
+        updateStatusSelection(QString("Playing %1 dropped file(s)").arg(toPlay.size()));
+    }
+    event->acceptProposedAction();
+}
+
+bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
+    if (m_sidebarList && watched == m_sidebarList->viewport()) {
+        if (event->type() == QEvent::DragEnter || event->type() == QEvent::DragMove) {
+            auto* de = static_cast<QDragMoveEvent*>(event);
+            if (de->mimeData() && de->mimeData()->hasFormat("application/x-honeycomb-tracks")) {
+                QListWidgetItem* item = m_sidebarList->itemAt(de->position().toPoint());
+                if (item && item->data(Qt::UserRole + 1).toBool()) {
+                    de->acceptProposedAction();
+                    return true;
+                }
+            }
+        } else if (event->type() == QEvent::Drop) {
+            auto* de = static_cast<QDropEvent*>(event);
+            if (de->mimeData() && de->mimeData()->hasFormat("application/x-honeycomb-tracks")) {
+                QListWidgetItem* item = m_sidebarList->itemAt(de->position().toPoint());
+                if (item && item->data(Qt::UserRole + 1).toBool()) {
+                    const QString plId = item->data(Qt::UserRole).toString();
+                    const QString raw = QString::fromUtf8(de->mimeData()->data("application/x-honeycomb-tracks"));
+                    const QStringList paths = raw.split('\n', Qt::SkipEmptyParts);
+                    if (!paths.isEmpty()) {
+                        m_db.addTracksToPlaylist(plId, paths);
+                        loadCollectionsSidebar();
+                        if (m_activePlaylistId == plId) refreshCurrentView(false);
+                        updateStatusSelection(QString("Added %1 track(s) to playlist").arg(paths.size()));
+                    }
+                    de->acceptProposedAction();
+                    return true;
+                }
+            }
+        }
+    }
+    return QMainWindow::eventFilter(watched, event);
+}
+
+void MainWindow::toggleWebRemote() {
+    if (!m_webRemote) return;
+    if (!m_webRemote->isRunning()) {
+        if (m_webRemote->start(8765)) {
+            if (m_actWebRemote) m_actWebRemote->setText("Stop Phone / LAN Web Remote");
+            QMessageBox::information(
+                this, "Phone / LAN Web Remote Running",
+                QString("Open this address in your phone's browser on the same Wi-Fi:\n\n%1\n\n"
+                        "You can control playback, volume, queue, and search your library!")
+                    .arg(m_webRemote->localUrl()));
+        } else {
+            QMessageBox::warning(this, "Web Remote", "Could not bind TCP port 8765.");
+        }
+    } else {
+        m_webRemote->stop();
+        if (m_actWebRemote) m_actWebRemote->setText("Phone / LAN Web Remote (Port 8765)...");
+        updateStatusSelection("Web Remote stopped");
+    }
+}
+
+void MainWindow::cycleAbLoop() {
+    if (m_queueIndex < 0 || m_queueIndex >= m_queue.size() || m_currentDurationSec <= 1.0) return;
+
+    if (m_loopA < 0.0) {
+        m_loopA = m_currentPosSec;
+        m_loopB = -1.0;
+        if (m_abLoopBtn) {
+            m_abLoopBtn->setText("A-");
+            m_abLoopBtn->setStyleSheet("background: #3a2d14; color: #f5a623; font-weight: bold;");
+        }
+        updateStatusSelection(QString("Loop A set at %1 — click A-B again to set B").arg(formatSec(m_loopA)));
+    } else if (m_loopB < 0.0) {
+        if (m_currentPosSec > m_loopA + 0.5) {
+            m_loopB = m_currentPosSec;
+            if (m_abLoopBtn) {
+                m_abLoopBtn->setText("A↔B");
+                m_abLoopBtn->setStyleSheet("background: #f5a623; color: #101116; font-weight: bold;");
+            }
+            updateStatusSelection(QString("Looping %1 ↔ %2").arg(formatSec(m_loopA), formatSec(m_loopB)));
+            activeSeekSeconds(m_loopA);
+        } else {
+            m_loopA = -1.0;
+            if (m_abLoopBtn) {
+                m_abLoopBtn->setText("A-B");
+                m_abLoopBtn->setStyleSheet("");
+            }
+        }
+    } else {
+        m_loopA = -1.0;
+        m_loopB = -1.0;
+        if (m_abLoopBtn) {
+            m_abLoopBtn->setText("A-B");
+            m_abLoopBtn->setStyleSheet("");
+        }
+        updateStatusSelection("A/B Loop cleared");
+    }
+    if (m_waveform) m_waveform->setLoopRange(m_loopA, m_loopB);
+}
+
+void MainWindow::notifyTrackChange(const Track& t) {
+    if (!m_notifyTrackChange || isActiveWindow()) return;
+    const QString summary = t.title.isEmpty() ? "Now Playing" : t.title;
+    const QString body = t.album.isEmpty() ? t.artist : QString("%1 — %2").arg(t.artist, t.album);
+    const QString artPath = artFileForHash(t.artHash);
+
+    if (!QStandardPaths::findExecutable("notify-send").isEmpty()) {
+        QStringList args = {"-a", "Honeycomb", "-t", "3500"};
+        if (!artPath.isEmpty()) args << "-i" << artPath;
+        args << summary << body;
+        QProcess::startDetached("notify-send", args);
+    } else if (m_trayIcon && m_trayIcon->isVisible()) {
+        m_trayIcon->showMessage(summary, body, QSystemTrayIcon::Information, 3500);
     }
 }
 

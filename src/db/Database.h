@@ -60,6 +60,8 @@ public:
     QVector<Track> queryTracksInFolder(const RuleGroup& rules,
                                        const QString& searchText,
                                        const QString& folderPath) const;
+    QVector<Track> queryTracksUnderFolder(const QString& folderPath) const;
+    QVector<Track> queryTracksByPaths(const QStringList& paths) const;
 
     QVector<Track> queryTracks(const RuleGroup& rules,
                                const QString& searchText,

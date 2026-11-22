@@ -10,22 +10,28 @@
 #include "services/ArtistBioFetcher.h"
 #include "services/LyricsFetcher.h"
 #include "services/ScrobbleService.h"
+#include "services/WebRemoteServer.h"
 #include "ui/AlbumGridView.h"
 #include "ui/AlbumTracksView.h"
 #include "ui/ArtCache.h"
 #include "ui/AutoDjDialog.h"
 #include "ui/ColumnBrowser.h"
+#include "ui/FolderTreePage.h"
 #include "ui/LyricsReader.h"
 #include "ui/MiniPlayerWindow.h"
 #include "ui/MusicExplorerPage.h"
 #include "ui/RadioPodcastPages.h"
+#include "ui/SpectrumWidget.h"
 #include "ui/StarRatingWidget.h"
 #include "ui/StatsHistoryPage.h"
 #include "ui/TheaterWindow.h"
 #include "ui/TrackTableView.h"
 #include "ui/WaveformWidget.h"
 
+#include <QCloseEvent>
 #include <QComboBox>
+#include <QDragEnterEvent>
+#include <QDropEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
@@ -34,6 +40,7 @@
 #include <QPushButton>
 #include <QShortcut>
 #include <QSlider>
+#include <QSplitter>
 #include <QStackedWidget>
 #include <QSystemTrayIcon>
 #include <QTabBar>
@@ -49,8 +56,19 @@ public:
     explicit MainWindow(QWidget* parent = nullptr);
     ~MainWindow() override;
 
+protected:
+    void closeEvent(QCloseEvent* event) override;
+    void dragEnterEvent(QDragEnterEvent* event) override;
+    void dropEvent(QDropEvent* event) override;
+    bool eventFilter(QObject* watched, QEvent* event) override;
+
 private:
     void setupUi();
+    void saveSession();
+    void restoreSession();
+    void toggleWebRemote();
+    void cycleAbLoop();
+    void notifyTrackChange(const Track& t);
     void setupTrayAndMpris(const QString& artCacheDir);
     void loadCollectionsSidebar();
     void activateCollection(const QString& id);
@@ -108,6 +126,7 @@ private:
         bool isPodcasts = false;
         bool isExplorer = false;
         bool isStats = false;
+        bool isFolders = false;
         QString searchText;
     };
     void openNewBrowseTab(const QString& title = "All Music");
@@ -231,14 +250,18 @@ private:
     QAction* m_actColBrowser = nullptr;
     QAction* m_actNpArt = nullptr;
     QAction* m_actWaveform = nullptr;
+    QAction* m_actSpectrum = nullptr;
     QAction* m_actQueueLyrics = nullptr;
     QAction* m_actStatusBar = nullptr;
     QAction* m_actAlphaBar = nullptr;
+    QAction* m_actNotify = nullptr;
+    bool m_notifyTrackChange = true;
 
     QWidget* m_alphaBar = nullptr;
     QString m_alphaFilter; // "", "#", or "A".."Z"
     QVector<QPushButton*> m_alphaButtons;
 
+    QSplitter* m_mainSplitter = nullptr;
     ColumnBrowser* m_colBrowser = nullptr;
     QStackedWidget* m_viewStack = nullptr;
     AlbumGridView* m_albumGrid = nullptr;
@@ -248,7 +271,10 @@ private:
     PodcastPage* m_podcastPage = nullptr;
     MusicExplorerPage* m_explorerPage = nullptr;
     StatsHistoryPage* m_statsPage = nullptr;
+    FolderTreePage* m_folderPage = nullptr;
     LyricsFetcher* m_lyricsFetcher = nullptr;
+    WebRemoteServer* m_webRemote = nullptr;
+    QAction* m_actWebRemote = nullptr;
 
     // Album Grid Inline Track Drawer
     QWidget* m_albumDrawer = nullptr;
@@ -272,6 +298,7 @@ private:
     QLabel* m_npFormatLabel = nullptr;
     StarRatingWidget* m_npRating = nullptr;
     WaveformWidget* m_waveform = nullptr;
+    SpectrumWidget* m_spectrum = nullptr;
     QPushButton* m_autoDjBtn = nullptr;
     QListWidget* m_queueList = nullptr;
     QPushButton* m_fetchLyricsBtn = nullptr;
@@ -296,6 +323,9 @@ private:
     QPushButton* m_playPauseBtn = nullptr;
     QPushButton* m_shuffleBtn = nullptr;
     QPushButton* m_repeatBtn = nullptr;
+    QPushButton* m_abLoopBtn = nullptr;
+    double m_loopA = -1.0;
+    double m_loopB = -1.0;
     QLabel* m_transportTrackLabel = nullptr;
     StarRatingWidget* m_transportRating = nullptr;
     QSlider* m_seekSlider = nullptr;

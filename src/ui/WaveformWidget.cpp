@@ -135,6 +135,12 @@ void WaveformWidget::startExtraction(const QString& filePath) {
     });
 }
 
+void WaveformWidget::setLoopRange(double aSec, double bSec) {
+    m_loopASec = aSec;
+    m_loopBSec = bSec;
+    update();
+}
+
 void WaveformWidget::paintEvent(QPaintEvent*) {
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing, false);
@@ -143,6 +149,18 @@ void WaveformWidget::paintEvent(QPaintEvent*) {
     p.fillRect(r, QColor("#161820"));
     p.setPen(QColor("#282c3a"));
     p.drawRect(r.adjusted(0, 0, -1, -1));
+
+    if (m_durationSec > 0.0 && m_loopASec >= 0.0) {
+        const int xA = static_cast<int>(qBound(0.0, m_loopASec / m_durationSec, 1.0) * r.width());
+        if (m_loopBSec > m_loopASec) {
+            const int xB = static_cast<int>(qBound(0.0, m_loopBSec / m_durationSec, 1.0) * r.width());
+            p.fillRect(QRect(xA, 1, qMax(2, xB - xA), r.height() - 2), QColor(245, 166, 35, 55));
+            p.setPen(QColor("#fde68a"));
+            p.drawLine(xB, 1, xB, r.height() - 2);
+        }
+        p.setPen(QColor("#f5a623"));
+        p.drawLine(xA, 1, xA, r.height() - 2);
+    }
 
     const double frac = (m_durationSec > 0.0) ? qBound(0.0, m_positionSec / m_durationSec, 1.0) : 0.0;
     const int playX = static_cast<int>(frac * r.width());

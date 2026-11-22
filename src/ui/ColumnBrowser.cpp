@@ -98,6 +98,24 @@ void ColumnBrowser::clearSelection() {
     emit filterChanged();
 }
 
+static QStringList splitGenres(const QString& raw) {
+    if (raw.trimmed().isEmpty()) return {"Unknown Genre"};
+    QStringList out;
+    for (const QString& part : raw.split(';', Qt::SkipEmptyParts)) {
+        const QString t = part.trimmed();
+        if (!t.isEmpty()) out.append(t);
+    }
+    return out.isEmpty() ? QStringList{"Unknown Genre"} : out;
+}
+
+static bool trackMatchesGenre(const Track& t, const QString& selectedGenre) {
+    if (selectedGenre.isEmpty()) return true;
+    for (const QString& g : splitGenres(t.genre)) {
+        if (g.compare(selectedGenre, Qt::CaseInsensitive) == 0) return true;
+    }
+    return false;
+}
+
 void ColumnBrowser::rebuildGenres() {
     m_genreList->blockSignals(true);
     m_genreList->clear();
@@ -105,10 +123,11 @@ void ColumnBrowser::rebuildGenres() {
     QSet<QString> seen;
     QStringList genres;
     for (const Track& t : m_tracks) {
-        const QString g = t.genre.isEmpty() ? "Unknown Genre" : t.genre;
-        if (!seen.contains(g.toLower())) {
-            seen.insert(g.toLower());
-            genres.append(g);
+        for (const QString& g : splitGenres(t.genre)) {
+            if (!seen.contains(g.toLower())) {
+                seen.insert(g.toLower());
+                genres.append(g);
+            }
         }
     }
     std::sort(genres.begin(), genres.end(), [](const QString& a, const QString& b) {
@@ -132,10 +151,7 @@ void ColumnBrowser::rebuildAlbumArtists() {
     QSet<QString> seen;
     QStringList artists;
     for (const Track& t : m_tracks) {
-        if (!m_selectedGenre.isEmpty()) {
-            const QString g = t.genre.isEmpty() ? "Unknown Genre" : t.genre;
-            if (g.compare(m_selectedGenre, Qt::CaseInsensitive) != 0) continue;
-        }
+        if (!trackMatchesGenre(t, m_selectedGenre)) continue;
         const QString aa = normalizedAlbumArtist(t);
         if (!seen.contains(aa.toLower())) {
             seen.insert(aa.toLower());
@@ -163,10 +179,7 @@ void ColumnBrowser::rebuildAlbums() {
     QSet<QString> seen;
     QStringList albums;
     for (const Track& t : m_tracks) {
-        if (!m_selectedGenre.isEmpty()) {
-            const QString g = t.genre.isEmpty() ? "Unknown Genre" : t.genre;
-            if (g.compare(m_selectedGenre, Qt::CaseInsensitive) != 0) continue;
-        }
+        if (!trackMatchesGenre(t, m_selectedGenre)) continue;
         if (!m_selectedAlbumArtist.isEmpty()) {
             if (normalizedAlbumArtist(t).compare(m_selectedAlbumArtist, Qt::CaseInsensitive) != 0) continue;
         }

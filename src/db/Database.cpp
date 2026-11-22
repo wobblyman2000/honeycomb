@@ -731,9 +731,26 @@ QStringList Database::distinctValuesForField(FilterField field) const {
     sqlite3_stmt* stmt = nullptr;
     const QByteArray sqlUtf8 = sql.toUtf8();
     if (sqlite3_prepare_v2(m_db, sqlUtf8.constData(), sqlUtf8.size(), &stmt, nullptr) == SQLITE_OK) {
-        while (sqlite3_step(stmt) == SQLITE_ROW) {
-            const QString v = colText(stmt, 0).trimmed();
-            if (!v.isEmpty()) out.append(v);
+        if (field == FilterField::Genre) {
+            QSet<QString> seenLower;
+            while (sqlite3_step(stmt) == SQLITE_ROW) {
+                const QString raw = colText(stmt, 0).trimmed();
+                for (const QString& part : raw.split(';', Qt::SkipEmptyParts)) {
+                    const QString g = part.trimmed();
+                    if (!g.isEmpty() && !seenLower.contains(g.toLower())) {
+                        seenLower.insert(g.toLower());
+                        out.append(g);
+                    }
+                }
+            }
+            std::sort(out.begin(), out.end(), [](const QString& a, const QString& b) {
+                return a.compare(b, Qt::CaseInsensitive) < 0;
+            });
+        } else {
+            while (sqlite3_step(stmt) == SQLITE_ROW) {
+                const QString v = colText(stmt, 0).trimmed();
+                if (!v.isEmpty()) out.append(v);
+            }
         }
         sqlite3_finalize(stmt);
     }
@@ -1613,6 +1630,37 @@ QVector<Track> Database::queryTracksInFolder(const RuleGroup& rules,
         if (x.trackNumber != y.trackNumber) return x.trackNumber < y.trackNumber;
         return QFileInfo(x.path).fileName().compare(QFileInfo(y.path).fileName(), Qt::CaseInsensitive) < 0;
     });
+    return out;
+}
+
+QVector<Track> Database::queryTracksUnderFolder(const QString& folderPath) const {
+    const QString cleanDir = QDir::cleanPath(folderPath);
+    if (cleanDir.isEmpty()) return {};
+    const QVector<Track> all = queryTracks(RuleGroup{}, QString(), SortOrder::AlbumArtistYear);
+    QVector<Track> out;
+    const QString prefix = cleanDir.endsWith('/') ? cleanDir : (cleanDir + '/');
+    for (const Track& t : all) {
+        if (t.path.startsWith(prefix) || QDir::cleanPath(QFileInfo(t.path).absolutePath()) == cleanDir) {
+            out.append(t);
+        }
+    }
+    return out;
+}
+
+QVector<Track> Database::queryTracksByPaths(const QStringList& paths) const {
+    if (paths.isEmpty()) return {};
+    const QVector<Track> all = queryTracks(RuleGroup{}, QString(), SortOrder::AlbumArtistYear);
+    QHash<QString, Track> byPath;
+    byPath.reserve(all.size());
+    for (const Track& t : all) {
+        byPath.insert(t.path, t);
+    }
+    QVector<Track> out;
+    out.reserve(paths.size());
+    for (const QString& p : paths) {
+        auto it = byPath.find(p);
+        if (it != byPath.end()) out.append(it.value());
+    }
     return out;
 }
 

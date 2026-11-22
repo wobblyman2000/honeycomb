@@ -2,6 +2,8 @@
 
 #include "core/Track.h"
 
+#include <QByteArray>
+#include <QCheckBox>
 #include <QDialog>
 #include <QLabel>
 #include <QLineEdit>
@@ -22,6 +24,8 @@ public:
                             QWidget* parent = nullptr);
 
     QString appliedArtHash() const { return m_appliedArtHash; }
+    QByteArray appliedImageBytes() const { return m_appliedBytes; }
+    bool embedInFiles() const { return m_embedCheck && m_embedCheck->isChecked(); }
 
 private:
     struct ArtResult {
@@ -41,12 +45,14 @@ private:
     QString m_albumFolder;
     QString m_artCacheDir;
     QString m_appliedArtHash;
+    QByteArray m_appliedBytes;
 
     QNetworkAccessManager* m_nam = nullptr;
     QLineEdit* m_artistEdit = nullptr;
     QLineEdit* m_albumEdit = nullptr;
     QPushButton* m_searchBtn = nullptr;
     QListWidget* m_resultsList = nullptr;
+    QCheckBox* m_embedCheck = nullptr;
     QLabel* m_statusLabel = nullptr;
     QPushButton* m_applyBtn = nullptr;
     QVector<ArtResult> m_results;

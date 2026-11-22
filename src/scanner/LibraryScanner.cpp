@@ -144,6 +144,10 @@ Track scanFile(const QFileInfo& fi, const QString& artCacheDir, QHash<QString, Q
         if (d > 0) t.discNumber = d;
     }
 
+    if (props.contains("MOOD") && !props["MOOD"].isEmpty()) {
+        t.mood = QString::fromStdWString(props["MOOD"].front().toWString()).trimmed();
+    }
+
     if (const TagLib::AudioProperties* ap = ref.audioProperties()) {
         t.durationMs = static_cast<int64_t>(ap->lengthInMilliseconds());
         t.bitrate = ap->bitrate();

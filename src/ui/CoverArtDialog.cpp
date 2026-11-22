@@ -55,6 +55,10 @@ CoverArtDialog::CoverArtDialog(const QString& artist,
     m_resultsList->setSpacing(6);
     root->addWidget(m_resultsList, 1);
 
+    m_embedCheck = new QCheckBox("Also embed artwork directly into audio files (FLAC / MP3 / M4A)", this);
+    m_embedCheck->setChecked(true);
+    root->addWidget(m_embedCheck);
+
     auto* bottomRow = new QHBoxLayout();
     m_statusLabel = new QLabel("Searching iTunes & MusicBrainz...", this);
     m_statusLabel->setStyleSheet("color: #9aa0b0;");
@@ -251,6 +255,12 @@ void CoverArtDialog::applySelectedArtwork() {
             img.save(m_albumFolder + "/cover.jpg", "JPEG", 92);
         }
 
+        QFile cf(cacheFile);
+        if (cf.open(QIODevice::ReadOnly)) {
+            m_appliedBytes = cf.readAll();
+        } else {
+            m_appliedBytes = data;
+        }
         m_appliedArtHash = hash;
         accept();
     });

@@ -6,14 +6,18 @@
 #include <QFileInfo>
 #include <QHeaderView>
 #include <QMenu>
+#include <QMimeData>
+#include <QMouseEvent>
+#include <QSet>
 #include <QSettings>
 #include <QUrl>
+#include <algorithm>
 
 namespace honeycomb {
 
 namespace {
 
-constexpr int kColumnCount = 16;
+constexpr int kColumnCount = 17;
 
 QString formatDuration(int64_t ms) {
     const int64_t secs = ms / 1000;
@@ -45,6 +49,9 @@ int TrackTableModel::columnCount(const QModelIndex& parent) const {
 
 QVariant TrackTableModel::data(const QModelIndex& index, int role) const {
     if (!index.isValid() || index.row() < 0 || index.row() >= m_tracks.size()) return {};
+    if (role == Qt::ForegroundRole && index.column() == 13) {
+        return QColor("#f5a623");
+    }
     if (role != Qt::DisplayRole) return {};
 
     const Track& t = m_tracks[index.row()];
@@ -65,9 +72,10 @@ QVariant TrackTableModel::data(const QModelIndex& index, int role) const {
     case 10: return t.playCount > 0 ? QString::number(t.playCount) : "";
     case 11: return formatEpoch(t.lastPlayed);
     case 12: return formatEpoch(t.dateAdded);
-    case 13: return t.rating > 0 ? QString("★").repeated(t.rating) : "";
+    case 13: return t.rating > 0 ? QString("★").repeated(t.rating) + QString("☆").repeated(5 - t.rating) : QString("☆☆☆☆☆");
     case 14: return formatDuration(t.durationMs);
     case 15: return t.path;
+    case 16: return t.mood;
     default: return {};
     }
 }
@@ -91,8 +99,66 @@ QVariant TrackTableModel::headerData(int section, Qt::Orientation orientation, i
     case 13: return "Rating";
     case 14: return "Time";
     case 15: return "File Path";
+    case 16: return "Mood";
     default: return {};
     }
+}
+
+void TrackTableModel::sort(int column, Qt::SortOrder order) {
+    if (m_tracks.size() <= 1) return;
+    emit layoutAboutToBeChanged();
+    const bool asc = (order == Qt::AscendingOrder);
+    std::stable_sort(m_tracks.begin(), m_tracks.end(), [column, asc](const Track& a, const Track& b) {
+        int cmp = 0;
+        switch (column) {
+        case 0:
+            cmp = (a.discNumber != b.discNumber) ? (a.discNumber - b.discNumber) : (a.trackNumber - b.trackNumber);
+            break;
+        case 1: cmp = a.title.compare(b.title, Qt::CaseInsensitive); break;
+        case 2: cmp = a.artist.compare(b.artist, Qt::CaseInsensitive); break;
+        case 3: cmp = a.album.compare(b.album, Qt::CaseInsensitive); break;
+        case 4: cmp = a.albumArtist.compare(b.albumArtist, Qt::CaseInsensitive); break;
+        case 5: cmp = a.genre.compare(b.genre, Qt::CaseInsensitive); break;
+        case 6: cmp = a.year - b.year; break;
+        case 7: cmp = a.albumType.compare(b.albumType, Qt::CaseInsensitive); break;
+        case 8: cmp = a.format.compare(b.format, Qt::CaseInsensitive); break;
+        case 9: cmp = a.bitrate - b.bitrate; break;
+        case 10: cmp = a.playCount - b.playCount; break;
+        case 11: cmp = (a.lastPlayed < b.lastPlayed) ? -1 : (a.lastPlayed > b.lastPlayed ? 1 : 0); break;
+        case 12: cmp = (a.dateAdded < b.dateAdded) ? -1 : (a.dateAdded > b.dateAdded ? 1 : 0); break;
+        case 13: cmp = a.rating - b.rating; break;
+        case 14: cmp = (a.durationMs < b.durationMs) ? -1 : (a.durationMs > b.durationMs ? 1 : 0); break;
+        case 15: cmp = a.path.compare(b.path, Qt::CaseInsensitive); break;
+        case 16: cmp = a.mood.compare(b.mood, Qt::CaseInsensitive); break;
+        default: break;
+        }
+        return asc ? (cmp < 0) : (cmp > 0);
+    });
+    emit layoutChanged();
+}
+
+Qt::ItemFlags TrackTableModel::flags(const QModelIndex& index) const {
+    Qt::ItemFlags f = QAbstractTableModel::flags(index);
+    if (index.isValid()) f |= Qt::ItemIsDragEnabled;
+    return f;
+}
+
+QStringList TrackTableModel::mimeTypes() const {
+    return {"application/x-honeycomb-tracks"};
+}
+
+QMimeData* TrackTableModel::mimeData(const QModelIndexList& indexes) const {
+    auto* mime = new QMimeData();
+    QSet<int> rows;
+    QStringList paths;
+    for (const QModelIndex& idx : indexes) {
+        if (idx.isValid() && !rows.contains(idx.row()) && idx.row() < m_tracks.size()) {
+            rows.insert(idx.row());
+            paths.append(m_tracks[idx.row()].path);
+        }
+    }
+    mime->setData("application/x-honeycomb-tracks", paths.join('\n').toUtf8());
+    return mime;
 }
 
 TrackTableView::TrackTableView(QWidget* parent) : QTableView(parent) {
@@ -105,18 +171,22 @@ TrackTableView::TrackTableView(QWidget* parent) : QTableView(parent) {
     setEditTriggers(QAbstractItemView::NoEditTriggers);
     setShowGrid(false);
     setAlternatingRowColors(true);
+    setSortingEnabled(true);
+    setDragEnabled(true);
+    setDragDropMode(QAbstractItemView::DragOnly);
 
     auto* hdr = horizontalHeader();
     hdr->setSectionsMovable(true);
     hdr->setStretchLastSection(false);
+    hdr->setSortIndicatorShown(true);
     hdr->setContextMenuPolicy(Qt::CustomContextMenu);
-    hdr->setToolTip("Right-click header to show/hide columns, drag to reorder");
+    hdr->setToolTip("Click to sort • Right-click header to show/hide columns • Drag to reorder");
     connect(hdr, &QHeaderView::customContextMenuRequested, this, &TrackTableView::showHeaderContextMenu);
     connect(hdr, &QHeaderView::sectionMoved, this, [this]() { saveHeaderState(); });
     connect(hdr, &QHeaderView::sectionResized, this, [this]() { saveHeaderState(); });
 
     applyDefaultColumns();
-    const QByteArray savedState = QSettings("Honeycomb", "Honeycomb").value("ui/trackTable/headerStateV2").toByteArray();
+    const QByteArray savedState = QSettings("Honeycomb", "Honeycomb").value("ui/trackTable/headerStateV3").toByteArray();
     if (!savedState.isEmpty()) {
         hdr->restoreState(savedState);
     }
@@ -126,6 +196,24 @@ TrackTableView::TrackTableView(QWidget* parent) : QTableView(parent) {
             emit trackActivated(m_model->tracks(), idx.row());
         }
     });
+}
+
+void TrackTableView::mousePressEvent(QMouseEvent* event) {
+    if (event->button() == Qt::LeftButton) {
+        const QModelIndex idx = indexAt(event->pos());
+        if (idx.isValid() && idx.column() == 13 && idx.row() < m_model->tracks().size()) {
+            const QRect rect = visualRect(idx);
+            const double relX = qBound(0.0, double(event->pos().x() - rect.left()) / qMax(1, rect.width()), 1.0);
+            int newRating = qBound(1, static_cast<int>(relX * 5.0) + 1, 5);
+            const Track& t = m_model->tracks().at(idx.row());
+            if (newRating == t.rating) newRating = 0; // clicking same star clears rating
+            emit trackRatingChanged(t.id, newRating);
+            updateTrackRating(t.id, newRating);
+            event->accept();
+            return;
+        }
+    }
+    QTableView::mousePressEvent(event);
 }
 
 void TrackTableView::applyDefaultColumns() {
@@ -147,18 +235,19 @@ void TrackTableView::applyDefaultColumns() {
     setColumnWidth(10, 54);  // Plays
     setColumnWidth(11, 130); // Last Played
     setColumnWidth(12, 130); // Date Added
-    setColumnWidth(13, 80);  // Rating
+    setColumnWidth(13, 86);  // Rating
     setColumnWidth(14, 60);  // Time
     setColumnWidth(15, 280); // File Path
+    setColumnWidth(16, 110); // Mood
 
     // Hide optional extra columns by default (user can enable via header right-click)
-    for (int col : {4, 7, 9, 10, 11, 12, 15}) {
+    for (int col : {4, 7, 9, 10, 11, 12, 15, 16}) {
         setColumnHidden(col, true);
     }
 }
 
 void TrackTableView::saveHeaderState() {
-    QSettings("Honeycomb", "Honeycomb").setValue("ui/trackTable/headerStateV2", horizontalHeader()->saveState());
+    QSettings("Honeycomb", "Honeycomb").setValue("ui/trackTable/headerStateV3", horizontalHeader()->saveState());
 }
 
 void TrackTableView::showHeaderContextMenu(const QPoint& pos) {

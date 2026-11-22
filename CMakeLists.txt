@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(Honeycomb VERSION 1.1.0 LANGUAGES CXX)
+project(Honeycomb VERSION 1.2.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -35,6 +35,8 @@ add_executable(honeycomb
     src/services/LyricsFetcher.cpp
     src/services/ArtistBioFetcher.h
     src/services/ArtistBioFetcher.cpp
+    src/services/WebRemoteServer.h
+    src/services/WebRemoteServer.cpp
     src/linux/MprisService.h
     src/linux/MprisService.cpp
     src/ui/ArtCache.cpp
@@ -42,6 +44,8 @@ add_executable(honeycomb
     src/ui/StarRatingWidget.h
     src/ui/WaveformWidget.h
     src/ui/WaveformWidget.cpp
+    src/ui/SpectrumWidget.h
+    src/ui/SpectrumWidget.cpp
     src/ui/LyricsReader.h
     src/ui/TheaterWindow.h
     src/ui/TheaterWindow.cpp
@@ -75,6 +79,8 @@ add_executable(honeycomb
     src/ui/MusicExplorerPage.cpp
     src/ui/StatsHistoryPage.h
     src/ui/StatsHistoryPage.cpp
+    src/ui/FolderTreePage.h
+    src/ui/FolderTreePage.cpp
     src/ui/ReplayGainDialog.h
     src/ui/ReplayGainDialog.cpp
     src/ui/DeviceSyncDialog.h
