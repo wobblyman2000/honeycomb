@@ -246,6 +246,7 @@ void AlbumGridView::contextMenuEvent(QContextMenuEvent* event) {
     QAction* autoTagAct = toolsMenu->addAction("Auto-Tag & Fetch Art (MusicBrainz)...");
     QAction* autoTagFileAct = toolsMenu->addAction("Auto-Tag from Filename...");
     QAction* batchTagAct = toolsMenu->addAction("Batch Tag Tools (Find/Replace & Case)...");
+    QAction* customTagAct = toolsMenu->addAction("Set Custom Tag...");
     QAction* coverArtAct = toolsMenu->addAction("Search Cover Art Online...");
     toolsMenu->addSeparator();
     QAction* organizeAct = toolsMenu->addAction("Auto-Organize Files (Rename / Move)...");
@@ -299,6 +300,8 @@ void AlbumGridView::contextMenuEvent(QContextMenuEvent* event) {
         emit autoTagFromFilenameAlbumRequested(*a);
     } else if (chosen == batchTagAct) {
         emit batchTagToolsAlbumRequested(*a);
+    } else if (chosen == customTagAct) {
+        emit setCustomTagAlbumRequested(*a);
     } else if (chosen == organizeAct) {
         emit organizeAlbumRequested(*a);
     } else if (chosen == convertAct) {

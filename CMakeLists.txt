@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(Honeycomb VERSION 1.2.0 LANGUAGES CXX)
+project(Honeycomb VERSION 1.3.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -19,6 +19,8 @@ pkg_check_modules(MPV REQUIRED IMPORTED_TARGET mpv)
 add_executable(honeycomb
     src/main.cpp
     src/core/FilterRule.cpp
+    src/core/CustomTagsManager.h
+    src/core/CustomTagsManager.cpp
     src/db/Database.cpp
     src/scanner/LibraryScanner.cpp
     src/audio/AudioEngine.cpp
@@ -41,6 +43,10 @@ add_executable(honeycomb
     src/linux/MprisService.cpp
     src/ui/ArtCache.cpp
     src/ui/ColumnBrowser.cpp
+    src/ui/ThumbnailBrowser.h
+    src/ui/ThumbnailBrowser.cpp
+    src/ui/CustomTagsDialog.h
+    src/ui/CustomTagsDialog.cpp
     src/ui/StarRatingWidget.h
     src/ui/WaveformWidget.h
     src/ui/WaveformWidget.cpp

@@ -1,4 +1,5 @@
 #include "Database.h"
+#include "core/CustomTagsManager.h"
 
 #include <QDateTime>
 #include <QDebug>
@@ -223,15 +224,19 @@ bool Database::initSchema() {
         return false;
     }
 
-    // Migrate existing databases that lack album_type or is_inbox
+    // Migrate existing databases that lack album_type, is_inbox, mood, or custom_tags
     bool hasAlbumType = false;
     bool hasIsInbox = false;
+    bool hasMood = false;
+    bool hasCustomTags = false;
     sqlite3_stmt* pragmaStmt = nullptr;
     if (sqlite3_prepare_v2(m_db, "PRAGMA table_info(tracks)", -1, &pragmaStmt, nullptr) == SQLITE_OK) {
         while (sqlite3_step(pragmaStmt) == SQLITE_ROW) {
             const QString col = colText(pragmaStmt, 1);
             if (col == "album_type") hasAlbumType = true;
             else if (col == "is_inbox") hasIsInbox = true;
+            else if (col == "mood") hasMood = true;
+            else if (col == "custom_tags") hasCustomTags = true;
         }
         sqlite3_finalize(pragmaStmt);
     }
@@ -240,6 +245,12 @@ bool Database::initSchema() {
     }
     if (!hasIsInbox) {
         sqlite3_exec(m_db, "ALTER TABLE tracks ADD COLUMN is_inbox INTEGER NOT NULL DEFAULT 0;", nullptr, nullptr, nullptr);
+    }
+    if (!hasMood) {
+        sqlite3_exec(m_db, "ALTER TABLE tracks ADD COLUMN mood TEXT NOT NULL DEFAULT '';", nullptr, nullptr, nullptr);
+    }
+    if (!hasCustomTags) {
+        sqlite3_exec(m_db, "ALTER TABLE tracks ADD COLUMN custom_tags TEXT NOT NULL DEFAULT '';", nullptr, nullptr, nullptr);
     }
     sqlite3_exec(m_db, "CREATE INDEX IF NOT EXISTS idx_tracks_album_type ON tracks(album_type);", nullptr, nullptr, nullptr);
     sqlite3_exec(m_db, "CREATE INDEX IF NOT EXISTS idx_tracks_is_inbox ON tracks(is_inbox);", nullptr, nullptr, nullptr);
@@ -898,7 +909,7 @@ QVector<Track> Database::queryTracks(const RuleGroup& rules,
     const QString sql = QString(
         "SELECT id, path, title, artist, album_artist, album, genre, year, "
         "       track_number, disc_number, duration_ms, bitrate, sample_rate, "
-        "       format, rating, play_count, date_added, last_played, is_compilation, album_type, art_hash "
+        "       format, rating, play_count, date_added, last_played, is_compilation, album_type, art_hash, mood, custom_tags "
         "FROM tracks "
         "WHERE is_inbox = 0 AND (%1) AND (%2) AND (%3) "
         "%4"
@@ -931,6 +942,8 @@ QVector<Track> Database::queryTracks(const RuleGroup& rules,
             t.isCompilation = sqlite3_column_int(stmt, 18) != 0;
             t.albumType = colText(stmt, 19);
             t.artHash = colText(stmt, 20);
+            t.mood = colText(stmt, 21);
+            t.customTags = CustomTagsManager::deserializeCustomTags(colText(stmt, 22));
             tracks.append(t);
         }
         sqlite3_finalize(stmt);
@@ -1683,6 +1696,50 @@ bool Database::setArtHashForPaths(const QStringList& paths, const QString& artHa
         sqlite3_step(stmt);
     }
     sqlite3_finalize(stmt);
+    sqlite3_exec(m_db, "COMMIT;", nullptr, nullptr, nullptr);
+    return true;
+}
+
+bool Database::setCustomTagForPaths(const QStringList& paths, const QString& tagName, const QString& value) {
+    if (paths.isEmpty() || tagName.trimmed().isEmpty()) return false;
+    QMutexLocker lock(&m_mutex);
+    sqlite3_exec(m_db, "BEGIN TRANSACTION;", nullptr, nullptr, nullptr);
+
+    sqlite3_stmt* selStmt = nullptr;
+    sqlite3_stmt* updStmt = nullptr;
+    if (sqlite3_prepare_v2(m_db, "SELECT custom_tags FROM tracks WHERE path = ?", -1, &selStmt, nullptr) != SQLITE_OK ||
+        sqlite3_prepare_v2(m_db, "UPDATE tracks SET custom_tags = ? WHERE path = ?", -1, &updStmt, nullptr) != SQLITE_OK) {
+        if (selStmt) sqlite3_finalize(selStmt);
+        if (updStmt) sqlite3_finalize(updStmt);
+        sqlite3_exec(m_db, "ROLLBACK;", nullptr, nullptr, nullptr);
+        return false;
+    }
+
+    const QString key = tagName.trimmed();
+    const QString val = value.trimmed();
+    for (const QString& p : paths) {
+        const QByteArray pUtf8 = p.toUtf8();
+        sqlite3_reset(selStmt);
+        sqlite3_clear_bindings(selStmt);
+        sqlite3_bind_text(selStmt, 1, pUtf8.constData(), pUtf8.size(), SQLITE_TRANSIENT);
+
+        QMap<QString, QString> map;
+        if (sqlite3_step(selStmt) == SQLITE_ROW) {
+            map = CustomTagsManager::deserializeCustomTags(colText(selStmt, 0));
+        }
+        if (val.isEmpty()) map.remove(key);
+        else map.insert(key, val);
+
+        const QByteArray jsonUtf8 = CustomTagsManager::serializeCustomTags(map).toUtf8();
+        sqlite3_reset(updStmt);
+        sqlite3_clear_bindings(updStmt);
+        sqlite3_bind_text(updStmt, 1, jsonUtf8.constData(), jsonUtf8.size(), SQLITE_TRANSIENT);
+        sqlite3_bind_text(updStmt, 2, pUtf8.constData(), pUtf8.size(), SQLITE_TRANSIENT);
+        sqlite3_step(updStmt);
+    }
+
+    sqlite3_finalize(selStmt);
+    sqlite3_finalize(updStmt);
     sqlite3_exec(m_db, "COMMIT;", nullptr, nullptr, nullptr);
     return true;
 }

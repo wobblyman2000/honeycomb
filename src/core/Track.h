@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QMap>
 #include <QString>
 #include <cstdint>
 
@@ -27,6 +28,7 @@ struct Track {
     bool isCompilation = false;
     QString albumType;
     QString mood;
+    QMap<QString, QString> customTags;
     QString artHash;
 };
 

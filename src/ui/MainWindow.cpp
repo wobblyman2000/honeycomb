@@ -6,6 +6,7 @@
 #include "BatchTagToolsDialog.h"
 #include "ConvertDialog.h"
 #include "CoverArtDialog.h"
+#include "CustomTagsDialog.h"
 #include "DeviceSyncDialog.h"
 #include "EqualizerDialog.h"
 #include "ReplayGainDialog.h"
@@ -408,6 +409,10 @@ void MainWindow::setupUi() {
     m_colBrowserBtn->setCheckable(true);
     m_colBrowserBtn->setToolTip("Toggle Column Browser (Genre → Album Artist → Album)");
 
+    m_thumbBrowserBtn = new QPushButton("Thumbs", centerPane);
+    m_thumbBrowserBtn->setCheckable(true);
+    m_thumbBrowserBtn->setToolTip("Toggle Thumbnail Browser (Filter visually by Decade, Genre, Artist, Custom/Virtual Tags)");
+
     m_groupByFolderBtn = new QPushButton("By Folder", centerPane);
     m_groupByFolderBtn->setCheckable(true);
     m_groupByFolderBtn->setToolTip("Group albums by parent folder name (ideal for Top 40 / Singles Chart folders)");
@@ -442,6 +447,7 @@ void MainWindow::setupUi() {
     topBar->addWidget(m_fwdBtn);
     topBar->addWidget(m_searchEdit, 1);
     topBar->addWidget(m_colBrowserBtn);
+    topBar->addWidget(m_thumbBrowserBtn);
     topBar->addWidget(m_groupByFolderBtn);
     topBar->addWidget(m_viewModeCombo);
     topBar->addWidget(m_sortCombo);
@@ -520,6 +526,11 @@ void MainWindow::setupUi() {
         refreshCurrentView(false);
         m_scanStatusLabel->setText(QString("%1 tracks in library").arg(m_db.trackCount()));
     });
+
+    // Thumbnail Browser (visual tile filter by Decade, Genre, Artist, Custom/Virtual Tags)
+    m_thumbBrowser = new ThumbnailBrowser(m_artCache, centerPane);
+    m_thumbBrowser->setVisible(false);
+    centerLayout->addWidget(m_thumbBrowser);
 
     // Column Browser (collapsible per collection)
     m_colBrowser = new ColumnBrowser(centerPane);
@@ -952,6 +963,15 @@ void MainWindow::setupUi() {
         connect(m_actColBrowser, &QAction::toggled, this, [this](bool on) {
             m_colBrowserBtn->setChecked(on);
         });
+
+        m_actThumbBrowser = panelsMenu->addAction("Thumbnail Browser");
+        m_actThumbBrowser->setCheckable(true);
+        connect(m_actThumbBrowser, &QAction::toggled, this, [this](bool on) {
+            m_thumbBrowserBtn->setChecked(on);
+        });
+
+        QAction* customTagsAct = panelsMenu->addAction("Custom & Virtual Tags...");
+        connect(customTagsAct, &QAction::triggered, this, &MainWindow::openCustomTagsDialog);
 
         m_actAlphaBar = panelsMenu->addAction("A–Z Quick Filter Bar");
         m_actAlphaBar->setCheckable(true);
@@ -1468,6 +1488,16 @@ void MainWindow::setupUi() {
         saveCurrentCollectionViewState();
         refreshCurrentView(on);
     });
+    connect(m_thumbBrowserBtn, &QPushButton::toggled, this, [this](bool on) {
+        m_thumbBrowser->setVisible(on);
+        if (!on) m_thumbBrowser->clearSelection();
+        QSettings("Honeycomb", "Honeycomb").setValue("ui/panels/thumbBrowser", on);
+        refreshCurrentView(on);
+    });
+    connect(m_thumbBrowser, &ThumbnailBrowser::filterChanged, this, [this]() {
+        refreshCurrentView(false);
+    });
+    connect(m_thumbBrowser, &ThumbnailBrowser::manageTagsRequested, this, &MainWindow::openCustomTagsDialog);
     connect(m_groupByFolderBtn, &QPushButton::toggled, this, [this](bool on) {
         closeAlbumDrawer();
         if (m_folderPage) m_folderPage->setGroupByFolder(on);
@@ -1577,6 +1607,14 @@ void MainWindow::setupUi() {
         for (const auto& c : m_collections) {
             if (c.id == m_activeCollectionId) {
                 openBatchTagTools(queryTracksForAlbum(c, alb));
+                break;
+            }
+        }
+    });
+    connect(m_albumGrid, &AlbumGridView::setCustomTagAlbumRequested, this, [this](const Album& alb) {
+        for (const auto& c : m_collections) {
+            if (c.id == m_activeCollectionId) {
+                assignCustomTagToTracks(queryTracksForAlbum(c, alb));
                 break;
             }
         }
@@ -1709,6 +1747,7 @@ void MainWindow::setupUi() {
     connect(m_trackTable, &TrackTableView::autoTagTracksRequested, this, &MainWindow::openAutoTagger);
     connect(m_trackTable, &TrackTableView::autoTagFromFilenameRequested, this, &MainWindow::openAutoTagFromFilename);
     connect(m_trackTable, &TrackTableView::batchTagToolsRequested, this, &MainWindow::openBatchTagTools);
+    connect(m_trackTable, &TrackTableView::setCustomTagRequested, this, &MainWindow::assignCustomTagToTracks);
     connect(m_trackTable, &TrackTableView::organizeTracksRequested, this, &MainWindow::openAutoOrganize);
     connect(m_trackTable, &TrackTableView::convertTracksRequested, this, &MainWindow::openConverter);
     connect(m_trackTable, &TrackTableView::analyzeReplayGainTracksRequested, this, &MainWindow::openReplayGainScanner);
@@ -2114,8 +2153,10 @@ void MainWindow::refreshCurrentView(bool resetColumnBrowser) {
     const auto mode = static_cast<ViewMode>(m_viewModeCombo->currentData().toInt());
     const auto sort = static_cast<SortOrder>(m_sortCombo->currentData().toInt());
 
-    if (resetColumnBrowser && m_colBrowser->isVisible()) {
-        m_colBrowser->setTracks(m_db.queryTracks(active.rules, search, sort));
+    if (resetColumnBrowser && (m_colBrowser->isVisible() || (m_thumbBrowser && m_thumbBrowser->isVisible()))) {
+        const auto baseTracks = m_db.queryTracks(active.rules, search, sort);
+        if (m_colBrowser->isVisible()) m_colBrowser->setTracks(baseTracks);
+        if (m_thumbBrowser && m_thumbBrowser->isVisible()) m_thumbBrowser->setTracks(baseTracks);
     }
 
     const RuleGroup rules = effectiveRules(active);
@@ -2127,35 +2168,137 @@ void MainWindow::refreshCurrentView(bool resetColumnBrowser) {
     const bool groupByFolder = m_groupByFolderBtn && m_groupByFolderBtn->isChecked();
     const bool alphaByAlbum = (sort == SortOrder::AlbumTitle) || groupByFolder;
     const bool alphaByTitle = (sort == SortOrder::TrackTitle);
+    const bool thumbActive = m_thumbBrowser && m_thumbBrowser->isVisible() && m_thumbBrowser->hasActiveFilter();
+
+    auto filterTracksByThumb = [&](const QVector<Track>& in) {
+        if (!thumbActive) return in;
+        QVector<Track> out;
+        out.reserve(in.size());
+        for (const Track& t : in) {
+            if (m_thumbBrowser->matchesTrack(t)) out.append(t);
+        }
+        return out;
+    };
+
+    auto albumsFromTracks = [&](const QVector<Track>& tracks) {
+        QHash<QString, Album> map;
+        QHash<QString, QSet<QString>> artistsPerKey;
+        for (const Track& t : tracks) {
+            QString key;
+            if (groupByFolder) {
+                const QString dirPath = QDir::cleanPath(QFileInfo(t.path).absolutePath());
+                key = dirPath.toLower();
+                auto it = map.find(key);
+                if (it == map.end()) {
+                    Album a;
+                    a.folderPath = dirPath;
+                    a.album = QFileInfo(dirPath).fileName();
+                    if (a.album.isEmpty()) a.album = dirPath;
+                    a.albumArtist = !t.albumArtist.isEmpty() ? t.albumArtist : (!t.artist.isEmpty() ? t.artist : "Various Artists");
+                    a.year = t.year;
+                    a.genre = t.genre;
+                    a.isCompilation = true;
+                    a.albumType = !t.albumType.isEmpty() ? t.albumType : "Singles Chart";
+                    a.artHash = t.artHash;
+                    a.firstTrackPath = t.path;
+                    a.trackCount = 1;
+                    a.discCount = qMax(1, t.discNumber);
+                    a.totalDurationMs = t.durationMs;
+                    map.insert(key, a);
+                } else {
+                    ++it.value().trackCount;
+                    it.value().totalDurationMs += t.durationMs;
+                    if (t.year > it.value().year) it.value().year = t.year;
+                    if (it.value().artHash.isEmpty() && !t.artHash.isEmpty()) it.value().artHash = t.artHash;
+                }
+                if (!t.artist.isEmpty()) artistsPerKey[key].insert(t.artist.toLower());
+            } else {
+                const QString alb = t.album.isEmpty() ? "Unknown Album" : t.album;
+                const bool isComp = t.isCompilation || t.albumArtist.compare("Various Artists", Qt::CaseInsensitive) == 0;
+                const QString aa = isComp ? "Various Artists"
+                                 : (!t.albumArtist.isEmpty() ? t.albumArtist : (!t.artist.isEmpty() ? t.artist : "Unknown Artist"));
+                key = alb.toLower() + "|" + aa.toLower();
+                auto it = map.find(key);
+                if (it == map.end()) {
+                    Album a;
+                    a.album = alb;
+                    a.albumArtist = aa;
+                    a.year = t.year;
+                    a.genre = t.genre;
+                    a.isCompilation = isComp;
+                    a.albumType = t.albumType;
+                    a.artHash = t.artHash;
+                    a.firstTrackPath = t.path;
+                    a.trackCount = 1;
+                    a.discCount = qMax(1, t.discNumber);
+                    a.totalDurationMs = t.durationMs;
+                    map.insert(key, a);
+                } else {
+                    ++it.value().trackCount;
+                    it.value().totalDurationMs += t.durationMs;
+                    if (t.discNumber > it.value().discCount) it.value().discCount = t.discNumber;
+                    if (t.year > it.value().year) it.value().year = t.year;
+                    if (it.value().artHash.isEmpty() && !t.artHash.isEmpty()) it.value().artHash = t.artHash;
+                }
+            }
+        }
+        QVector<Album> out;
+        out.reserve(map.size());
+        for (auto it = map.begin(); it != map.end(); ++it) {
+            Album a = it.value();
+            if (groupByFolder && artistsPerKey[it.key()].size() > 1) a.albumArtist = "Various Artists";
+            out.append(a);
+        }
+        std::sort(out.begin(), out.end(), [](const Album& a, const Album& b) {
+            const int c = a.albumArtist.compare(b.albumArtist, Qt::CaseInsensitive);
+            if (c != 0) return c < 0;
+            if (a.year != b.year) return a.year < b.year;
+            return a.album.compare(b.album, Qt::CaseInsensitive) < 0;
+        });
+        return out;
+    };
+
+    const QString thumbNote = thumbActive ? QString("  [%1]").arg(m_thumbBrowser->activeFilterSummary()) : QString();
 
     if (mode == ViewMode::AlbumCovers) {
         m_viewStack->setCurrentWidget(m_albumGrid);
         m_albumGrid->setAvailableAlbumTypes(m_db.distinctAlbumTypes());
-        const auto rawAlbums = groupByFolder
-                                   ? m_db.queryFoldersAsAlbums(rules, search, sort)
-                                   : m_db.queryAlbums(rules, search, sort);
+        QVector<Album> rawAlbums;
+        if (thumbActive) {
+            const auto filtered = filterTracksByThumb(m_db.queryTracks(rules, search, sort));
+            rawAlbums = albumsFromTracks(filtered);
+        } else {
+            rawAlbums = groupByFolder
+                            ? m_db.queryFoldersAsAlbums(rules, search, sort)
+                            : m_db.queryAlbums(rules, search, sort);
+        }
         const auto albums = filterAlbumsByAlpha(rawAlbums, alphaByAlbum);
         m_albumGrid->setAlbums(albums);
-        updateStatusSelection(QString("%1 %2").arg(albums.size()).arg(groupByFolder ? "folders" : "albums"));
+        updateStatusSelection(QString("%1 %2%3").arg(albums.size()).arg(groupByFolder ? "folders" : "albums", thumbNote));
     } else if (mode == ViewMode::AlbumAndTracks) {
         m_viewStack->setCurrentWidget(m_albumTracks);
-        const auto rawAlbums = groupByFolder
-                                   ? m_db.queryFoldersAsAlbums(rules, search, sort)
-                                   : m_db.queryAlbums(rules, search, sort);
+        const auto tracks = filterTracksByThumb(
+            m_db.queryTracks(rules, search, sort, QString(), QString(), active.limitCount, active.limitOrder));
+        const auto rawAlbums = thumbActive
+                                   ? albumsFromTracks(tracks)
+                                   : (groupByFolder
+                                          ? m_db.queryFoldersAsAlbums(rules, search, sort)
+                                          : m_db.queryAlbums(rules, search, sort));
         const auto albums = filterAlbumsByAlpha(rawAlbums, alphaByAlbum);
-        const auto tracks = m_db.queryTracks(rules, search, sort, QString(), QString(), active.limitCount, active.limitOrder);
         m_albumTracks->setData(albums, tracks);
-        updateStatusSelection(QString("%1 %2, %3 tracks")
+        updateStatusSelection(QString("%1 %2, %3 tracks%4")
                                   .arg(albums.size())
                                   .arg(groupByFolder ? "folders" : "albums")
-                                  .arg(tracks.size()));
+                                  .arg(tracks.size())
+                                  .arg(thumbNote));
     } else {
         m_viewStack->setCurrentWidget(m_trackTable);
         const auto tracks = filterTracksByAlpha(
-            m_db.queryTracks(rules, search, sort, QString(), QString(), active.limitCount, active.limitOrder),
+            filterTracksByThumb(
+                m_db.queryTracks(rules, search, sort, QString(), QString(), active.limitCount, active.limitOrder)),
             alphaByTitle);
         m_trackTable->setTracks(tracks);
-        updateStatusSelection(QString("%1 tracks").arg(tracks.size()));
+        updateStatusSelection(QString("%1 tracks%2").arg(tracks.size()).arg(thumbNote));
     }
 }
 
@@ -4225,6 +4368,48 @@ void MainWindow::notifyTrackChange(const Track& t) {
     } else if (m_trayIcon && m_trayIcon->isVisible()) {
         m_trayIcon->showMessage(summary, body, QSystemTrayIcon::Information, 3500);
     }
+}
+
+void MainWindow::openCustomTagsDialog() {
+    if (!checkPartyModeAllowed()) return;
+    CustomTagsDialog dlg(this);
+    if (dlg.exec() == QDialog::Accepted) {
+        if (m_thumbBrowser) m_thumbBrowser->reloadCategories();
+        refreshCurrentView(true);
+    }
+}
+
+void MainWindow::assignCustomTagToTracks(const QVector<Track>& tracks) {
+    if (!checkPartyModeAllowed() || tracks.isEmpty()) return;
+    const auto defs = CustomTagsManager::loadCustomTags();
+    if (defs.isEmpty()) {
+        openCustomTagsDialog();
+        return;
+    }
+
+    QStringList names;
+    for (const auto& d : defs) names.append(d.name);
+
+    bool ok = false;
+    const QString tagName = QInputDialog::getItem(
+        this, "Set Custom Tag",
+        QString("Choose Custom Tag for %1 track(s):").arg(tracks.size()),
+        names, 0, false, &ok);
+    if (!ok || tagName.isEmpty()) return;
+
+    const QString curVal = tracks.first().customTags.value(tagName);
+    const QString val = QInputDialog::getText(
+        this, QString("Set \"%1\"").arg(tagName),
+        QString("Value for \"%1\" (leave blank to clear):").arg(tagName),
+        QLineEdit::Normal, curVal, &ok);
+    if (!ok) return;
+
+    QStringList paths;
+    paths.reserve(tracks.size());
+    for (const Track& t : tracks) paths.append(t.path);
+    m_db.setCustomTagForPaths(paths, tagName, val.trimmed());
+    refreshCurrentView(true);
+    updateStatusSelection(QString("Set custom tag \"%1\" on %2 track(s)").arg(tagName).arg(tracks.size()));
 }
 
 } // namespace honeycomb

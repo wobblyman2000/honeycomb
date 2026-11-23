@@ -52,6 +52,7 @@ signals:
     void autoTagTracksRequested(const QVector<honeycomb::Track>& tracks);
     void autoTagFromFilenameRequested(const QVector<honeycomb::Track>& tracks);
     void batchTagToolsRequested(const QVector<honeycomb::Track>& tracks);
+    void setCustomTagRequested(const QVector<honeycomb::Track>& tracks);
     void organizeTracksRequested(const QVector<honeycomb::Track>& tracks);
     void convertTracksRequested(const QVector<honeycomb::Track>& tracks);
     void analyzeReplayGainTracksRequested(const QVector<honeycomb::Track>& tracks);

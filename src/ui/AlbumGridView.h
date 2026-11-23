@@ -75,6 +75,7 @@ signals:
     void autoTagAlbumRequested(const honeycomb::Album& album);
     void autoTagFromFilenameAlbumRequested(const honeycomb::Album& album);
     void batchTagToolsAlbumRequested(const honeycomb::Album& album);
+    void setCustomTagAlbumRequested(const honeycomb::Album& album);
     void organizeAlbumRequested(const honeycomb::Album& album);
     void convertAlbumRequested(const honeycomb::Album& album);
     void searchCoverArtRequested(const honeycomb::Album& album);

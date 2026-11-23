@@ -361,6 +361,7 @@ void TrackTableView::contextMenuEvent(QContextMenuEvent* event) {
     QAction* autoTagAct = toolsMenu->addAction("Auto-Tag & Fetch Art (MusicBrainz)...");
     QAction* autoTagFileAct = toolsMenu->addAction("Auto-Tag from Filename...");
     QAction* batchTagAct = toolsMenu->addAction("Batch Tag Tools (Find/Replace & Case)...");
+    QAction* customTagAct = toolsMenu->addAction("Set Custom Tag...");
     toolsMenu->addSeparator();
     QAction* organizeAct = toolsMenu->addAction("Auto-Organize Files (Rename / Move)...");
     QAction* convertAct = toolsMenu->addAction("Convert Audio Format (ffmpeg)...");
@@ -405,6 +406,8 @@ void TrackTableView::contextMenuEvent(QContextMenuEvent* event) {
         emit autoTagFromFilenameRequested(selectedTracks);
     } else if (chosen == batchTagAct) {
         emit batchTagToolsRequested(selectedTracks);
+    } else if (chosen == customTagAct) {
+        emit setCustomTagRequested(selectedTracks);
     } else if (chosen == organizeAct) {
         emit organizeTracksRequested(selectedTracks);
     } else if (chosen == convertAct) {

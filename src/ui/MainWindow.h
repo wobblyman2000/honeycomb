@@ -25,6 +25,7 @@
 #include "ui/StarRatingWidget.h"
 #include "ui/StatsHistoryPage.h"
 #include "ui/TheaterWindow.h"
+#include "ui/ThumbnailBrowser.h"
 #include "ui/TrackTableView.h"
 #include "ui/WaveformWidget.h"
 
@@ -98,6 +99,8 @@ private:
     void openAutoTagger(const QVector<Track>& tracks);
     void openAutoTagFromFilename(const QVector<Track>& tracks);
     void openBatchTagTools(const QVector<Track>& tracks);
+    void openCustomTagsDialog();
+    void assignCustomTagToTracks(const QVector<Track>& tracks);
     void openAutoOrganize(const QVector<Track>& tracks);
     void openConverter(const QVector<Track>& tracks);
     void openEqualizer();
@@ -239,6 +242,7 @@ private:
     QPushButton* m_fwdBtn = nullptr;
     QLineEdit* m_searchEdit = nullptr;
     QPushButton* m_colBrowserBtn = nullptr;
+    QPushButton* m_thumbBrowserBtn = nullptr;
     QPushButton* m_groupByFolderBtn = nullptr;
     QComboBox* m_viewModeCombo = nullptr;
     QComboBox* m_sortCombo = nullptr;
@@ -248,6 +252,7 @@ private:
     QAction* m_actLeftSidebar = nullptr;
     QAction* m_actRightSidebar = nullptr;
     QAction* m_actColBrowser = nullptr;
+    QAction* m_actThumbBrowser = nullptr;
     QAction* m_actNpArt = nullptr;
     QAction* m_actWaveform = nullptr;
     QAction* m_actSpectrum = nullptr;
@@ -262,6 +267,7 @@ private:
     QVector<QPushButton*> m_alphaButtons;
 
     QSplitter* m_mainSplitter = nullptr;
+    ThumbnailBrowser* m_thumbBrowser = nullptr;
     ColumnBrowser* m_colBrowser = nullptr;
     QStackedWidget* m_viewStack = nullptr;
     AlbumGridView* m_albumGrid = nullptr;

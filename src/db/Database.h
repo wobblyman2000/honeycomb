@@ -47,6 +47,7 @@ public:
     QStringList distinctAlbumTypes() const;
     QStringList distinctValuesForField(FilterField field) const;
     bool updateTrackPath(const QString& oldPath, const QString& newPath);
+    bool setCustomTagForPaths(const QStringList& paths, const QString& tagName, const QString& value);
 
     // Queries
     QVector<Album> queryAlbums(const RuleGroup& rules,
