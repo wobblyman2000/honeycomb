@@ -571,14 +571,33 @@ void MainWindow::setupUi() {
 
     // Inbox Action Bar (shown only when viewing Inbox)
     m_inboxBar = new QWidget(centerPane);
+    m_inboxBar->setObjectName("inboxBar");
     m_inboxBar->setVisible(false);
-    m_inboxBar->setStyleSheet("background: #1b1e28; border: 1px solid #2b2f3f; border-radius: 4px;");
-    auto* inboxLayout = new QHBoxLayout(m_inboxBar);
-    inboxLayout->setContentsMargins(10, 6, 10, 6);
-    inboxLayout->setSpacing(8);
-    auto* inboxInfo = new QLabel("Inbox (Quarantine) — Tag & clean new albums here before moving them into your Main Library", m_inboxBar);
-    inboxInfo->setStyleSheet("color: #f5a623; font-size: 12px; font-weight: 600;");
-    m_inboxQuarantineCheck = new QCheckBox("Send new scanned files to Inbox", m_inboxBar);
+    m_inboxBar->setMinimumWidth(0);
+    m_inboxBar->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Maximum);
+    m_inboxBar->setStyleSheet("#inboxBar { background: #1b1e28; border: 1px solid #2b2f3f; border-radius: 4px; }");
+    auto* inboxOuter = new QVBoxLayout(m_inboxBar);
+    inboxOuter->setContentsMargins(10, 6, 10, 6);
+    inboxOuter->setSpacing(6);
+
+    auto* inboxInfo = new QLabel("Inbox (Quarantine) — Tag & clean new tracks before moving them into your Main Library", m_inboxBar);
+    inboxInfo->setWordWrap(true);
+    inboxInfo->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    inboxInfo->setStyleSheet("color: #f5a623; font-size: 12px; font-weight: 600; background: transparent; border: none;");
+    inboxOuter->addWidget(inboxInfo);
+
+    auto* inboxControls = new QHBoxLayout();
+    inboxControls->setContentsMargins(0, 0, 0, 0);
+    inboxControls->setSpacing(8);
+
+    auto* inboxAddBtn = new QPushButton("+ Scan Folder...", m_inboxBar);
+    inboxAddBtn->setToolTip("Scan a folder directly into the Inbox (Quarantine)");
+    auto* inboxPromoteSelBtn = new QPushButton("Move Selected", m_inboxBar);
+    inboxPromoteSelBtn->setToolTip("Move selected Inbox tracks into your Main Library");
+    auto* inboxPromoteAllBtn = new QPushButton("Move All", m_inboxBar);
+    inboxPromoteAllBtn->setToolTip("Move all Inbox tracks into your Main Library");
+
+    m_inboxQuarantineCheck = new QCheckBox("Quarantine new scans", m_inboxBar);
     m_inboxQuarantineCheck->setChecked(m_scanNewToInbox);
     m_inboxQuarantineCheck->setToolTip("When checked, newly discovered files during library rescans or folder additions go to Inbox first instead of directly into the Main Library");
     m_inboxAutoOrganizeCheck = new QCheckBox("Auto-organize on Move", m_inboxBar);
@@ -587,15 +606,14 @@ void MainWindow::setupUi() {
     connect(m_inboxAutoOrganizeCheck, &QCheckBox::toggled, this, [](bool on) {
         QSettings("Honeycomb", "Honeycomb").setValue("library/inboxAutoOrganize", on);
     });
-    auto* inboxAddBtn = new QPushButton("+ Scan Folder to Inbox...", m_inboxBar);
-    auto* inboxPromoteSelBtn = new QPushButton("Move Selected to Library", m_inboxBar);
-    auto* inboxPromoteAllBtn = new QPushButton("Move All to Library", m_inboxBar);
-    inboxLayout->addWidget(inboxInfo, 1);
-    inboxLayout->addWidget(m_inboxQuarantineCheck);
-    inboxLayout->addWidget(m_inboxAutoOrganizeCheck);
-    inboxLayout->addWidget(inboxAddBtn);
-    inboxLayout->addWidget(inboxPromoteSelBtn);
-    inboxLayout->addWidget(inboxPromoteAllBtn);
+
+    inboxControls->addWidget(inboxAddBtn);
+    inboxControls->addWidget(inboxPromoteSelBtn);
+    inboxControls->addWidget(inboxPromoteAllBtn);
+    inboxControls->addStretch(1);
+    inboxControls->addWidget(m_inboxQuarantineCheck);
+    inboxControls->addWidget(m_inboxAutoOrganizeCheck);
+    inboxOuter->addLayout(inboxControls);
     centerLayout->addWidget(m_inboxBar);
 
     auto promotePathsWithOptionalOrganize = [this](const QStringList& paths) {
