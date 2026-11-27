@@ -166,19 +166,18 @@ bool writeTrackTagsToFile(const Track& t) {
         props.erase("MUSICBRAINZ_ALBUMTYPE");
     }
 
-    // MusicBee-style multi-value Genre support: split on ';' and write true multi-value GENRE frames
-    TagLib::StringList genreList;
-    for (const QString& part : t.genre.split(';', Qt::SkipEmptyParts)) {
-        const QString clean = part.trimmed();
-        if (!clean.isEmpty()) {
-            genreList.append(TagLib::String(clean.toStdWString()));
+    // MusicBee-style multi-value Artist & Genre support: split on ';' and write true multi-value frames
+    auto setMultiValue = [&](const char* key, const QString& raw) {
+        TagLib::StringList list;
+        for (const QString& part : raw.split(';', Qt::SkipEmptyParts)) {
+            const QString clean = part.trimmed();
+            if (!clean.isEmpty()) list.append(TagLib::String(clean.toStdWString()));
         }
-    }
-    if (genreList.isEmpty()) {
-        props.erase("GENRE");
-    } else {
-        props.replace("GENRE", genreList);
-    }
+        if (list.isEmpty()) props.erase(key);
+        else props.replace(key, list);
+    };
+    setMultiValue("ARTIST", t.artist);
+    setMultiValue("GENRE", t.genre);
 
     ref.file()->setProperties(props);
     return ref.save();

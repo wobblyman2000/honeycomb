@@ -3,8 +3,10 @@
 #include "core/Collection.h"
 #include "core/Track.h"
 
+#include <QHash>
 #include <QMap>
 #include <QMutex>
+#include <QPair>
 #include <QSet>
 #include <QString>
 #include <QStringList>
@@ -50,6 +52,12 @@ public:
     QStringList distinctValuesForField(FilterField field) const;
     bool updateTrackPath(const QString& oldPath, const QString& newPath);
     bool setCustomTagForPaths(const QStringList& paths, const QString& tagName, const QString& value);
+    QHash<QString, QPair<int64_t, int64_t>> loadFileStamps() const;
+
+    // Sorting & Power Search
+    static void setIgnoreLeadingArticles(bool ignore);
+    static bool ignoreLeadingArticles();
+    static RuleGroup parseSearchToRuleGroup(const QString& searchText);
 
     // Queries
     QVector<Album> queryAlbums(const RuleGroup& rules,

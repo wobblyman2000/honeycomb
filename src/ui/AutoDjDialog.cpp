@@ -37,6 +37,8 @@ AutoDjConfig AutoDjConfig::load() {
     cfg.avoidRecentDays = qBound(0, s.value("autodj/avoidRecentDays", 7).toInt(), 365);
     cfg.skipOneStar = s.value("autodj/skipOneStar", true).toBool();
     cfg.preferHighRated = s.value("autodj/preferHighRated", true).toBool();
+    cfg.matchBpmFlow = s.value("autodj/matchBpmFlow", false).toBool();
+    cfg.bpmTolerance = qBound(5, s.value("autodj/bpmTolerance", 15).toInt(), 50);
     return cfg;
 }
 
@@ -51,6 +53,8 @@ void AutoDjConfig::save() const {
     s.setValue("autodj/avoidRecentDays", avoidRecentDays);
     s.setValue("autodj/skipOneStar", skipOneStar);
     s.setValue("autodj/preferHighRated", preferHighRated);
+    s.setValue("autodj/matchBpmFlow", matchBpmFlow);
+    s.setValue("autodj/bpmTolerance", bpmTolerance);
 }
 
 QVector<Track> pickAutoDjTracks(const AutoDjConfig& cfg,
@@ -98,11 +102,27 @@ QVector<Track> pickAutoDjTracks(const AutoDjConfig& cfg,
     if (pool.isEmpty()) return picked;
 
     QString seedGenre;
+    int seedBpm = 0;
     if (currentIndex >= 0 && currentIndex < currentQueue.size()) {
         seedGenre = currentQueue[currentIndex].genre;
+        seedBpm = currentQueue[currentIndex].bpm;
     } else if (!currentQueue.isEmpty()) {
         seedGenre = currentQueue.last().genre;
+        seedBpm = currentQueue.last().bpm;
     }
+
+    auto shareGenre = [](const QString& a, const QString& b) -> bool {
+        if (a.trimmed().isEmpty() || b.trimmed().isEmpty()) return false;
+        QSet<QString> setA;
+        for (const QString& p : a.split(';', Qt::SkipEmptyParts)) {
+            const QString s = p.trimmed().toLower();
+            if (!s.isEmpty()) setA.insert(s);
+        }
+        for (const QString& p : b.split(';', Qt::SkipEmptyParts)) {
+            if (setA.contains(p.trimmed().toLower())) return true;
+        }
+        return false;
+    };
 
     QSet<QString> usedPaths;
     QStringList recentArtists;
@@ -131,6 +151,7 @@ QVector<Track> pickAutoDjTracks(const AutoDjConfig& cfg,
     auto* rng = QRandomGenerator::global();
 
     for (int step = 0; step < count; ++step) {
+        QVector<int> genreBpmSpaced;
         QVector<int> genreSpaced;
         QVector<int> otherSpaced;
         QVector<int> spacedAny;
@@ -139,13 +160,17 @@ QVector<Track> pickAutoDjTracks(const AutoDjConfig& cfg,
         for (int i = 0; i < pool.size(); ++i) {
             const Track& cand = pool[i];
             if (usedPaths.contains(cand.path)) continue;
-            if (cfg.skipOneStar && cand.rating == 1) continue;
+            if (cfg.skipOneStar && cand.rating > 0 && cand.rating <= 2) continue; // <= 1.0★ (half-star units)
             if (recentCutoff > 0 && cand.lastPlayed >= recentCutoff) continue;
 
             const bool artistBlocked = isRecentArtist(cand.artist);
-            const bool sameGenre = !seedGenre.isEmpty() && cand.genre.compare(seedGenre, Qt::CaseInsensitive) == 0;
+            const bool sameGenre = shareGenre(seedGenre, cand.genre);
+            const bool bpmMatch = cfg.matchBpmFlow && seedBpm > 0 && cand.bpm > 0 &&
+                                  qAbs(cand.bpm - seedBpm) <= cfg.bpmTolerance;
 
-            if (!artistBlocked && sameGenre) {
+            if (!artistBlocked && sameGenre && bpmMatch) {
+                genreBpmSpaced.append(i);
+            } else if (!artistBlocked && (sameGenre || bpmMatch)) {
                 genreSpaced.append(i);
             } else if (!artistBlocked) {
                 otherSpaced.append(i);
@@ -154,8 +179,7 @@ QVector<Track> pickAutoDjTracks(const AutoDjConfig& cfg,
             }
         }
 
-        if (genreSpaced.isEmpty() && otherSpaced.isEmpty() && spacedAny.isEmpty()) {
-            // Relax recent-played / 1-star constraints before repeating
+        if (genreBpmSpaced.isEmpty() && genreSpaced.isEmpty() && otherSpaced.isEmpty() && spacedAny.isEmpty()) {
             for (int i = 0; i < pool.size(); ++i) {
                 if (!usedPaths.contains(pool[i].path)) {
                     fallbackUnused.append(i);
@@ -167,7 +191,9 @@ QVector<Track> pickAutoDjTracks(const AutoDjConfig& cfg,
         }
 
         const QVector<int>* chosenBucket = nullptr;
-        if (!genreSpaced.isEmpty() && (otherSpaced.isEmpty() || rng->bounded(100) < cfg.genreMatchPercent)) {
+        if (!genreBpmSpaced.isEmpty() && rng->bounded(100) < qMax(cfg.genreMatchPercent, 75)) {
+            chosenBucket = &genreBpmSpaced;
+        } else if (!genreSpaced.isEmpty() && (otherSpaced.isEmpty() || rng->bounded(100) < cfg.genreMatchPercent)) {
             chosenBucket = &genreSpaced;
         } else if (!otherSpaced.isEmpty()) {
             chosenBucket = &otherSpaced;
@@ -181,7 +207,7 @@ QVector<Track> pickAutoDjTracks(const AutoDjConfig& cfg,
         weighted.reserve(chosenBucket->size() * 2);
         for (int idx : *chosenBucket) {
             weighted.append(idx);
-            if (cfg.preferHighRated && pool[idx].rating >= 4) {
+            if (cfg.preferHighRated && pool[idx].rating >= 8) { // >= 4.0★ (half-star units)
                 weighted.append(idx);
             }
         }
@@ -191,6 +217,9 @@ QVector<Track> pickAutoDjTracks(const AutoDjConfig& cfg,
         usedPaths.insert(choice.path);
         if (!choice.artist.isEmpty()) {
             recentArtists.append(choice.artist.toLower());
+        }
+        if (choice.bpm > 0) {
+            seedBpm = choice.bpm; // smoothly flow tempo track-to-track
         }
         if (seedGenre.isEmpty() && !choice.genre.isEmpty()) {
             seedGenre = choice.genre;
@@ -335,6 +364,21 @@ AutoDjDialog::AutoDjDialog(const AutoDjConfig& initial,
     m_preferHighRatedChk->setChecked(initial.preferHighRated);
     selForm->addRow("", m_preferHighRatedChk);
 
+    auto* bpmRow = new QHBoxLayout();
+    m_matchBpmChk = new QCheckBox("Match Tempo (BPM Flow)", rulesGroup);
+    m_matchBpmChk->setChecked(initial.matchBpmFlow);
+    m_bpmTolSpin = new QSpinBox(rulesGroup);
+    m_bpmTolSpin->setRange(5, 50);
+    m_bpmTolSpin->setValue(initial.bpmTolerance);
+    m_bpmTolSpin->setPrefix("± ");
+    m_bpmTolSpin->setSuffix(" BPM");
+    m_bpmTolSpin->setEnabled(initial.matchBpmFlow);
+    connect(m_matchBpmChk, &QCheckBox::toggled, m_bpmTolSpin, &QSpinBox::setEnabled);
+    bpmRow->addWidget(m_matchBpmChk);
+    bpmRow->addWidget(m_bpmTolSpin);
+    bpmRow->addStretch();
+    selForm->addRow("", bpmRow);
+
     root->addWidget(rulesGroup);
 
     // 3. Preview Group
@@ -464,6 +508,8 @@ AutoDjConfig AutoDjDialog::resultConfig() const {
     cfg.avoidRecentDays = m_avoidRecentSpin->value();
     cfg.skipOneStar = m_skipOneStarChk->isChecked();
     cfg.preferHighRated = m_preferHighRatedChk->isChecked();
+    cfg.matchBpmFlow = m_matchBpmChk->isChecked();
+    cfg.bpmTolerance = m_bpmTolSpin->value();
     return cfg;
 }
 

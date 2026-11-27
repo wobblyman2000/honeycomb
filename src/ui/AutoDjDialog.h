@@ -36,6 +36,8 @@ struct AutoDjConfig {
     int avoidRecentDays = 7;    // 0 = off
     bool skipOneStar = true;
     bool preferHighRated = true;
+    bool matchBpmFlow = false;
+    int bpmTolerance = 15; // ±BPM window when matchBpmFlow is enabled
 
     static AutoDjConfig load();
     void save() const;
@@ -105,6 +107,8 @@ private:
     QSpinBox* m_avoidRecentSpin = nullptr;
     QCheckBox* m_skipOneStarChk = nullptr;
     QCheckBox* m_preferHighRatedChk = nullptr;
+    QCheckBox* m_matchBpmChk = nullptr;
+    QSpinBox* m_bpmTolSpin = nullptr;
 
     QListWidget* m_previewList = nullptr;
 };

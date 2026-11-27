@@ -4,6 +4,7 @@
 #include "AutoOrganizeDialog.h"
 #include "AutoTagDialog.h"
 #include "AutoTagFilenameDialog.h"
+#include "BatchCoverArtDialog.h"
 #include "BatchTagToolsDialog.h"
 #include "BpmAnalyzerDialog.h"
 #include "CdRipperDialog.h"
@@ -13,6 +14,7 @@
 #include "DeviceSyncDialog.h"
 #include "EqualizerDialog.h"
 #include "LibraryHealthDialog.h"
+#include "LyricsEditorDialog.h"
 #include "PlaylistMixerDialog.h"
 #include "ReplayGainDialog.h"
 #include "RuleBuilderDialog.h"
@@ -100,6 +102,8 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
         }
     }
     m_db.open(activeDb);
+    Database::setIgnoreLeadingArticles(
+        QSettings("Honeycomb", "Honeycomb").value("ui/ignoreLeadingArticles", true).toBool());
     m_autoDjConfig = AutoDjConfig::load();
     m_artCache = new ArtCache(cacheDir, this);
     m_scanner = new LibraryScanner(&m_db, cacheDir, this);
@@ -464,8 +468,21 @@ void MainWindow::setupUi() {
     m_fwdBtn->setToolTip("Forward");
 
     m_searchEdit = new QLineEdit(centerPane);
-    m_searchEdit->setPlaceholderText("Search albums, artists, genres, titles...");
+    m_searchEdit->setPlaceholderText("Search... (e.g. genre:rock year:1980-1989 rating>=4 bpm>=120)");
+    m_searchEdit->setToolTip(
+        "Power Search operators:\n"
+        "  genre:rock  artist:\"pink floyd\"  album:wall  title:time\n"
+        "  year:1980-1989  year>=2000  rating>=3.5  bpm>=120  format:flac\n"
+        "  Prefix with - to exclude (e.g. -genre:live -album:remix)");
     m_searchEdit->setClearButtonEnabled(true);
+
+    auto* saveSearchBtn = new QPushButton("★ Save", centerPane);
+    saveSearchBtn->setEnabled(false);
+    saveSearchBtn->setToolTip("Save current Power Search query as a Smart Playlist");
+    connect(m_searchEdit, &QLineEdit::textChanged, saveSearchBtn, [saveSearchBtn](const QString& txt) {
+        saveSearchBtn->setEnabled(!txt.trimmed().isEmpty());
+    });
+    connect(saveSearchBtn, &QPushButton::clicked, this, &MainWindow::onSaveSearchAsSmartPlaylist);
 
     m_colBrowserBtn = new QPushButton("Browser", centerPane);
     m_colBrowserBtn->setCheckable(true);
@@ -508,6 +525,7 @@ void MainWindow::setupUi() {
     topBar->addWidget(m_backBtn);
     topBar->addWidget(m_fwdBtn);
     topBar->addWidget(m_searchEdit, 1);
+    topBar->addWidget(saveSearchBtn);
     topBar->addWidget(m_colBrowserBtn);
     topBar->addWidget(m_thumbBrowserBtn);
     topBar->addWidget(m_groupByFolderBtn);
@@ -963,7 +981,11 @@ void MainWindow::setupUi() {
     m_autoLyricsBtn->setCheckable(true);
     m_autoLyricsBtn->setChecked(QSettings("Honeycomb", "Honeycomb").value("lyrics/autoFetch", false).toBool());
     m_autoLyricsBtn->setToolTip("Automatically fetch missing lyrics from LRCLIB when a track starts");
+    auto* editLyricsBtn = new QPushButton("Edit / Sync", lyricsTab);
+    editLyricsBtn->setToolTip("Open Synced Lyrics Editor (shift .lrc timing offset, F8 tap-to-sync, save .lrc or embed)");
+    connect(editLyricsBtn, &QPushButton::clicked, this, &MainWindow::openLyricsEditor);
     lyrHdrRow->addWidget(m_lyricsStatusLabel, 1);
+    lyrHdrRow->addWidget(editLyricsBtn);
     lyrHdrRow->addWidget(m_fetchLyricsBtn);
     lyrHdrRow->addWidget(m_autoLyricsBtn);
     lyricsTabLayout->addLayout(lyrHdrRow);
@@ -2366,7 +2388,9 @@ void MainWindow::activatePlaylist(const QString& id) {
 void MainWindow::refreshCurrentView(bool resetColumnBrowser) {
     auto matchesAlpha = [this](const QString& text) -> bool {
         if (m_alphaFilter.isEmpty()) return true;
-        const QString trimmed = text.trimmed();
+        const QString trimmed = Database::ignoreLeadingArticles()
+            ? stripLeadingArticle(text)
+            : text.trimmed();
         if (trimmed.isEmpty()) return m_alphaFilter == "#";
         const QChar first = trimmed.at(0).toUpper();
         if (m_alphaFilter == "#") return !first.isLetter();
@@ -4120,6 +4144,80 @@ void MainWindow::openBpmAnalyzer(const QVector<Track>& tracks) {
     }
 }
 
+void MainWindow::openBatchCoverArtDialog() {
+    BatchCoverArtDialog dlg(&m_db, m_artCacheDir, this);
+    dlg.exec();
+    if (dlg.hasChanges()) {
+        refreshCurrentView(true);
+    }
+}
+
+void MainWindow::openLyricsEditor() {
+    if (m_queueIndex < 0 || m_queueIndex >= m_queue.size()) {
+        QMessageBox::information(this, "Lyrics Editor", "Start playing a track first to edit or sync its lyrics.");
+        return;
+    }
+    const Track& cur = m_queue[m_queueIndex];
+    QString initialText;
+
+    // Prefer existing sidecar .lrc/.txt file verbatim if present
+    const QFileInfo fi(cur.path);
+    const QString lrcPath = fi.absolutePath() + "/" + fi.completeBaseName() + ".lrc";
+    const QString txtPath = fi.absolutePath() + "/" + fi.completeBaseName() + ".txt";
+    QFile f(QFile::exists(lrcPath) ? lrcPath : (QFile::exists(txtPath) ? txtPath : QString()));
+    if (!f.fileName().isEmpty() && f.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        initialText = QString::fromUtf8(f.readAll());
+        f.close();
+    } else if (!m_currentLyrics.lines.isEmpty()) {
+        QStringList out;
+        for (const auto& ln : m_currentLyrics.lines) {
+            if (m_currentLyrics.isSynced && ln.timeMs >= 0) {
+                const qint64 mins = ln.timeMs / 60000;
+                const qint64 secs = (ln.timeMs % 60000) / 1000;
+                const qint64 cs   = (ln.timeMs % 1000) / 10;
+                out.append(QString("[%1:%2.%3]%4")
+                               .arg(mins, 2, 10, QChar('0'))
+                               .arg(secs, 2, 10, QChar('0'))
+                               .arg(cs, 2, 10, QChar('0'))
+                               .arg(ln.text));
+            } else {
+                out.append(ln.text);
+            }
+        }
+        initialText = out.join('\n');
+    }
+
+    LyricsEditorDialog dlg(cur, initialText, [this]() { return m_currentPosSec; }, this);
+    dlg.exec();
+    if (dlg.savedChanges()) {
+        reloadCurrentLyrics();
+        if (m_lyricsStatusLabel) {
+            m_lyricsStatusLabel->setText("Lyrics updated");
+        }
+    }
+}
+
+void MainWindow::onSaveSearchAsSmartPlaylist() {
+    const QString q = m_searchEdit ? m_searchEdit->text().trimmed() : QString();
+    if (q.isEmpty()) return;
+
+    Collection col;
+    col.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    col.name = "Search: " + q;
+    col.isSmartPlaylist = true;
+    col.rules = Database::parseSearchToRuleGroup(q);
+
+    RuleBuilderDialog dlg(col, &m_db, this, collectionFolders());
+    if (dlg.exec() == QDialog::Accepted) {
+        Collection saved = dlg.resultCollection();
+        saved.isSmartPlaylist = true;
+        m_db.saveCollection(saved);
+        loadCollectionsSidebar();
+        m_searchEdit->clear();
+        activateCollection(saved.id);
+    }
+}
+
 void MainWindow::activateNowPlaying() {
     m_viewingInbox = false;
     if (m_inboxBar) m_inboxBar->setVisible(false);
@@ -4496,6 +4594,26 @@ void MainWindow::rebuildLibraryMenu() {
     inboxQuarAct->setCheckable(true);
     inboxQuarAct->setChecked(m_scanNewToInbox);
     connect(inboxQuarAct, &QAction::toggled, this, &MainWindow::setScanNewToInbox);
+
+    QAction* ignoreArtAct = m_libraryMenu->addAction("Ignore 'The / A / An' When Sorting");
+    ignoreArtAct->setCheckable(true);
+    ignoreArtAct->setChecked(Database::ignoreLeadingArticles());
+    connect(ignoreArtAct, &QAction::toggled, this, [this](bool on) {
+        Database::setIgnoreLeadingArticles(on);
+        QSettings("Honeycomb", "Honeycomb").setValue("ui/ignoreLeadingArticles", on);
+        refreshCurrentView(true);
+    });
+
+    connect(m_libraryMenu->addAction("Force Full Deep Rescan"), &QAction::triggered, this, [this]() {
+        const QStringList folders = m_db.libraryFolders();
+        if (folders.isEmpty()) {
+            QMessageBox::information(this, "Full Deep Rescan", "No library folders configured yet.");
+            return;
+        }
+        m_scanner->startScan(folders, false, true);
+    });
+
+    connect(m_libraryMenu->addAction("Batch Download Missing Cover Art..."), &QAction::triggered, this, &MainWindow::openBatchCoverArtDialog);
     connect(m_libraryMenu->addAction("Library Health & Duplicate Finder..."), &QAction::triggered, this, &MainWindow::openLibraryHealthDialog);
     connect(m_libraryMenu->addAction("Playlist Mixer..."), &QAction::triggered, this, &MainWindow::openPlaylistMixerDialog);
     connect(m_libraryMenu->addAction("Analyze BPM (Tempo)..."), &QAction::triggered, this, [this]() { openBpmAnalyzer(); });

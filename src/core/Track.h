@@ -29,9 +29,19 @@ struct Track {
     QString albumType;
     QString mood;
     int bpm = 0;
+    int64_t fileMtime = 0;
+    int64_t fileSize = 0;
     QMap<QString, QString> customTags;
     QString artHash;
 };
+
+inline QString stripLeadingArticle(const QString& s) {
+    const QString t = s.trimmed();
+    if (t.startsWith("The ", Qt::CaseInsensitive) && t.size() > 4) return t.mid(4);
+    if (t.startsWith("An ", Qt::CaseInsensitive) && t.size() > 3) return t.mid(3);
+    if (t.startsWith("A ", Qt::CaseInsensitive) && t.size() > 2) return t.mid(2);
+    return t;
+}
 
 inline QString formatStarRating(int halfStars) {
     const int hs = qBound(0, halfStars, 10);

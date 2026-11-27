@@ -128,6 +128,9 @@ private:
     void openAppearanceDialog();
     void openPlaylistMixerDialog();
     void openBpmAnalyzer(const QVector<Track>& tracks = QVector<Track>());
+    void openBatchCoverArtDialog();
+    void openLyricsEditor();
+    void onSaveSearchAsSmartPlaylist();
     void applyUiDensity(int rowHeightPx);
     void activateNowPlaying();
     void activateAudiobooks();

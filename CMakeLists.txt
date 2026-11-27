@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(Honeycomb VERSION 1.6.2 LANGUAGES CXX)
+project(Honeycomb VERSION 2.0.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -53,6 +53,8 @@ add_executable(honeycomb
     src/ui/SpectrumWidget.h
     src/ui/SpectrumWidget.cpp
     src/ui/LyricsReader.h
+    src/ui/LyricsEditorDialog.h
+    src/ui/LyricsEditorDialog.cpp
     src/ui/TheaterWindow.h
     src/ui/TheaterWindow.cpp
     src/ui/MiniPlayerWindow.h
@@ -95,6 +97,8 @@ add_executable(honeycomb
     src/ui/AudiobooksPage.cpp
     src/ui/CoverArtDialog.h
     src/ui/CoverArtDialog.cpp
+    src/ui/BatchCoverArtDialog.h
+    src/ui/BatchCoverArtDialog.cpp
     src/ui/RadioPodcastPages.h
     src/ui/RadioPodcastPages.cpp
     src/ui/MusicExplorerPage.h

@@ -1,6 +1,7 @@
 #include "LibraryScanner.h"
 
 #include <QCryptographicHash>
+#include <QDateTime>
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
@@ -137,26 +138,31 @@ Track scanFile(const QFileInfo& fi, const QString& artCacheDir, QHash<QString, Q
         }
     }
 
-    if (props.contains("GENRE") && !props["GENRE"].isEmpty()) {
-        QStringList genreParts;
-        QSet<QString> seenGenres;
-        for (const TagLib::String& gv : props["GENRE"]) {
-            const QString raw = QString::fromStdWString(gv.toWString());
-            QString normalized = raw;
-            normalized.replace("\\\\", ";");
-            for (const QString& part : normalized.split(';', Qt::SkipEmptyParts)) {
+    t.fileMtime = fi.lastModified().toSecsSinceEpoch();
+    t.fileSize = fi.size();
+
+    auto readMultiTag = [&](const char* key) -> QString {
+        if (!props.contains(key) || props[key].isEmpty()) return {};
+        QStringList parts;
+        QSet<QString> seen;
+        for (const TagLib::String& v : props[key]) {
+            QString raw = QString::fromStdWString(v.toWString());
+            raw.replace("\\\\", ";");
+            for (const QString& part : raw.split(';', Qt::SkipEmptyParts)) {
                 const QString clean = part.trimmed();
                 const QString low = clean.toLower();
-                if (!clean.isEmpty() && !seenGenres.contains(low)) {
-                    seenGenres.insert(low);
-                    genreParts.append(clean);
+                if (!clean.isEmpty() && !seen.contains(low)) {
+                    seen.insert(low);
+                    parts.append(clean);
                 }
             }
         }
-        if (!genreParts.isEmpty()) {
-            t.genre = genreParts.join("; ");
-        }
-    }
+        return parts.join("; ");
+    };
+    const QString multiArtist = readMultiTag("ARTIST");
+    if (!multiArtist.isEmpty()) t.artist = multiArtist;
+    const QString multiGenre = readMultiTag("GENRE");
+    if (!multiGenre.isEmpty()) t.genre = multiGenre;
 
     if (props.contains("DISCNUMBER")) {
         const QString discStr = QString::fromStdWString(props["DISCNUMBER"].front().toWString());
@@ -402,18 +408,21 @@ void LibraryScanner::refreshWatcher() {
     }
 }
 
-void LibraryScanner::startScan(const QStringList& folders, bool toInbox) {
+void LibraryScanner::startScan(const QStringList& folders, bool toInbox, bool forceFull) {
     if (m_scanning.exchange(true)) return;
     m_cancel.store(false);
     emit scanStarted();
 
-    (void)QtConcurrent::run([this, folders, toInbox]() {
+    (void)QtConcurrent::run([this, folders, toInbox, forceFull]() {
         QVector<Track> batch;
         batch.reserve(100);
         int totalCount = 0;
         QHash<QString, QString> dirArtCache;
         QSet<QString> seenPaths;
         QStringList scannedRoots;
+
+        const QHash<QString, QPair<int64_t, int64_t>> existingStamps =
+            (!forceFull && !toInbox) ? m_db->loadFileStamps() : QHash<QString, QPair<int64_t, int64_t>>{};
 
         QSet<QString> cueReferencedAudio;
         QVector<QFileInfo> cueFiles;
@@ -462,9 +471,23 @@ void LibraryScanner::startScan(const QStringList& folders, bool toInbox) {
 
         for (const QFileInfo& fi : audioFiles) {
             if (m_cancel.load()) break;
-            if (cueReferencedAudio.contains(fi.absoluteFilePath())) continue;
+            const QString absPath = fi.absoluteFilePath();
+            if (cueReferencedAudio.contains(absPath)) continue;
 
-            seenPaths.insert(fi.absoluteFilePath());
+            seenPaths.insert(absPath);
+
+            // Incremental fast-path: skip TagLib + art re-read if mtime & file size are unchanged
+            if (!existingStamps.isEmpty()) {
+                auto it = existingStamps.constFind(absPath);
+                if (it != existingStamps.constEnd()) {
+                    const int64_t mtime = fi.lastModified().toSecsSinceEpoch();
+                    const int64_t fsize = fi.size();
+                    if (it->first > 0 && it->first == mtime && it->second == fsize) {
+                        continue;
+                    }
+                }
+            }
+
             batch.append(scanFile(fi, m_artCacheDir, dirArtCache));
             ++totalCount;
             flushBatch(fi.fileName());

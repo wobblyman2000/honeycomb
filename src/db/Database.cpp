@@ -46,55 +46,83 @@ QString albumTypeRankExpr(const QString& typeCol, const QString& compCol) {
     ).arg(typeCol, compCol);
 }
 
+bool g_ignoreLeadingArticles = true;
+
+QString sortKeyExpr(const QString& colExpr) {
+    if (!g_ignoreLeadingArticles) {
+        return QString("LOWER(%1)").arg(colExpr);
+    }
+    return QString(
+        "CASE "
+        "WHEN LOWER(%1) LIKE 'the %%' THEN SUBSTR(LOWER(%1), 5) "
+        "WHEN LOWER(%1) LIKE 'an %%' THEN SUBSTR(LOWER(%1), 4) "
+        "WHEN LOWER(%1) LIKE 'a %%' THEN SUBSTR(LOWER(%1), 3) "
+        "ELSE LOWER(%1) END"
+    ).arg(colExpr);
+}
+
 QString orderByForAlbums(SortOrder order) {
+    const QString artExpr = sortKeyExpr("COALESCE(NULLIF(album_artist, ''), artist)");
+    const QString albExpr = sortKeyExpr("album");
     switch (order) {
     case SortOrder::AlbumArtistYear:
-        return "ORDER BY LOWER(COALESCE(NULLIF(album_artist, ''), artist)), year ASC, LOWER(album)";
+        return QString("ORDER BY %1, year ASC, %2").arg(artExpr, albExpr);
     case SortOrder::AlbumTitle:
-        return "ORDER BY LOWER(album), LOWER(COALESCE(NULLIF(album_artist, ''), artist))";
+        return QString("ORDER BY %1, %2").arg(albExpr, artExpr);
     case SortOrder::YearDesc:
-        return "ORDER BY year DESC, LOWER(album)";
+        return QString("ORDER BY year DESC, %1").arg(albExpr);
     case SortOrder::RecentlyAdded:
-        return "ORDER BY MAX(date_added) DESC, LOWER(album)";
+        return QString("ORDER BY MAX(date_added) DESC, %1").arg(albExpr);
     case SortOrder::TrackTitle:
-        return "ORDER BY LOWER(album)";
+        return QString("ORDER BY %1").arg(albExpr);
     case SortOrder::AlbumArtistTypeYear:
-        return QString("ORDER BY LOWER(COALESCE(NULLIF(album_artist, ''), artist)), %1, LOWER(MAX(album_type)), year ASC, LOWER(album)")
-            .arg(albumTypeRankExpr("MAX(album_type)", "MAX(is_compilation)"));
+        return QString("ORDER BY %1, %2, LOWER(MAX(album_type)), year ASC, %3")
+            .arg(artExpr, albumTypeRankExpr("MAX(album_type)", "MAX(is_compilation)"), albExpr);
     case SortOrder::AlbumTypeYear:
-        return QString("ORDER BY %1, LOWER(MAX(album_type)), LOWER(COALESCE(NULLIF(album_artist, ''), artist)), year ASC, LOWER(album)")
-            .arg(albumTypeRankExpr("MAX(album_type)", "MAX(is_compilation)"));
+        return QString("ORDER BY %1, LOWER(MAX(album_type)), %2, year ASC, %3")
+            .arg(albumTypeRankExpr("MAX(album_type)", "MAX(is_compilation)"), artExpr, albExpr);
     case SortOrder::RecentlyPlayed:
-        return "ORDER BY MAX(last_played) DESC, LOWER(album)";
+        return QString("ORDER BY MAX(last_played) DESC, %1").arg(albExpr);
     }
-    return "ORDER BY LOWER(album)";
+    return QString("ORDER BY %1").arg(albExpr);
 }
 
 QString orderByForTracks(SortOrder order) {
+    const QString artExpr = sortKeyExpr("COALESCE(NULLIF(album_artist, ''), artist)");
+    const QString albExpr = sortKeyExpr("album");
+    const QString titleExpr = sortKeyExpr("title");
     switch (order) {
     case SortOrder::AlbumArtistYear:
-        return "ORDER BY LOWER(COALESCE(NULLIF(album_artist, ''), artist)), year ASC, LOWER(album), disc_number ASC, track_number ASC, LOWER(title)";
+        return QString("ORDER BY %1, year ASC, %2, disc_number ASC, track_number ASC, %3").arg(artExpr, albExpr, titleExpr);
     case SortOrder::AlbumTitle:
-        return "ORDER BY LOWER(album), disc_number ASC, track_number ASC, LOWER(title)";
+        return QString("ORDER BY %1, disc_number ASC, track_number ASC, %2").arg(albExpr, titleExpr);
     case SortOrder::YearDesc:
-        return "ORDER BY year DESC, LOWER(album), disc_number ASC, track_number ASC";
+        return QString("ORDER BY year DESC, %1, disc_number ASC, track_number ASC").arg(albExpr);
     case SortOrder::RecentlyAdded:
-        return "ORDER BY date_added DESC, LOWER(album), disc_number ASC, track_number ASC";
+        return QString("ORDER BY date_added DESC, %1, disc_number ASC, track_number ASC").arg(albExpr);
     case SortOrder::TrackTitle:
-        return "ORDER BY LOWER(title)";
+        return QString("ORDER BY %1").arg(titleExpr);
     case SortOrder::AlbumArtistTypeYear:
-        return QString("ORDER BY LOWER(COALESCE(NULLIF(album_artist, ''), artist)), %1, LOWER(album_type), year ASC, LOWER(album), disc_number ASC, track_number ASC, LOWER(title)")
-            .arg(albumTypeRankExpr("album_type", "is_compilation"));
+        return QString("ORDER BY %1, %2, LOWER(album_type), year ASC, %3, disc_number ASC, track_number ASC, %4")
+            .arg(artExpr, albumTypeRankExpr("album_type", "is_compilation"), albExpr, titleExpr);
     case SortOrder::AlbumTypeYear:
-        return QString("ORDER BY %1, LOWER(album_type), LOWER(COALESCE(NULLIF(album_artist, ''), artist)), year ASC, LOWER(album), disc_number ASC, track_number ASC, LOWER(title)")
-            .arg(albumTypeRankExpr("album_type", "is_compilation"));
+        return QString("ORDER BY %1, LOWER(album_type), %2, year ASC, %3, disc_number ASC, track_number ASC, %4")
+            .arg(albumTypeRankExpr("album_type", "is_compilation"), artExpr, albExpr, titleExpr);
     case SortOrder::RecentlyPlayed:
-        return "ORDER BY last_played DESC, LOWER(album), disc_number ASC, track_number ASC";
+        return QString("ORDER BY last_played DESC, %1, disc_number ASC, track_number ASC").arg(albExpr);
     }
-    return "ORDER BY LOWER(album), disc_number ASC, track_number ASC";
+    return QString("ORDER BY %1, disc_number ASC, track_number ASC").arg(albExpr);
 }
 
 } // namespace
+
+void Database::setIgnoreLeadingArticles(bool ignore) {
+    g_ignoreLeadingArticles = ignore;
+}
+
+bool Database::ignoreLeadingArticles() {
+    return g_ignoreLeadingArticles;
+}
 
 Database::~Database() {
     close();
@@ -230,6 +258,8 @@ bool Database::initSchema() {
     bool hasMood = false;
     bool hasCustomTags = false;
     bool hasBpm = false;
+    bool hasFileMtime = false;
+    bool hasFileSize = false;
     sqlite3_stmt* pragmaStmt = nullptr;
     if (sqlite3_prepare_v2(m_db, "PRAGMA table_info(tracks)", -1, &pragmaStmt, nullptr) == SQLITE_OK) {
         while (sqlite3_step(pragmaStmt) == SQLITE_ROW) {
@@ -239,6 +269,8 @@ bool Database::initSchema() {
             else if (col == "mood") hasMood = true;
             else if (col == "custom_tags") hasCustomTags = true;
             else if (col == "bpm") hasBpm = true;
+            else if (col == "file_mtime") hasFileMtime = true;
+            else if (col == "file_size") hasFileSize = true;
         }
         sqlite3_finalize(pragmaStmt);
     }
@@ -256,6 +288,12 @@ bool Database::initSchema() {
     }
     if (!hasBpm) {
         sqlite3_exec(m_db, "ALTER TABLE tracks ADD COLUMN bpm INTEGER NOT NULL DEFAULT 0;", nullptr, nullptr, nullptr);
+    }
+    if (!hasFileMtime) {
+        sqlite3_exec(m_db, "ALTER TABLE tracks ADD COLUMN file_mtime INTEGER NOT NULL DEFAULT 0;", nullptr, nullptr, nullptr);
+    }
+    if (!hasFileSize) {
+        sqlite3_exec(m_db, "ALTER TABLE tracks ADD COLUMN file_size INTEGER NOT NULL DEFAULT 0;", nullptr, nullptr, nullptr);
     }
 
     // One-time upgrade of 0..5 star ratings to 0..10 half-star units
@@ -384,8 +422,9 @@ bool Database::upsertTracks(const QVector<Track>& tracks, bool newTracksToInbox)
         INSERT INTO tracks (
             path, title, artist, album_artist, album, genre, year,
             track_number, disc_number, duration_ms, bitrate, sample_rate,
-            format, date_added, is_compilation, album_type, art_hash, is_inbox, bpm
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            format, date_added, is_compilation, album_type, art_hash, is_inbox, bpm,
+            file_mtime, file_size
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(path) DO UPDATE SET
             title = excluded.title,
             artist = excluded.artist,
@@ -402,7 +441,9 @@ bool Database::upsertTracks(const QVector<Track>& tracks, bool newTracksToInbox)
             is_compilation = excluded.is_compilation,
             album_type = CASE WHEN excluded.album_type != '' THEN excluded.album_type ELSE tracks.album_type END,
             art_hash = CASE WHEN excluded.art_hash != '' THEN excluded.art_hash ELSE tracks.art_hash END,
-            bpm = CASE WHEN excluded.bpm > 0 THEN excluded.bpm ELSE tracks.bpm END;
+            bpm = CASE WHEN excluded.bpm > 0 THEN excluded.bpm ELSE tracks.bpm END,
+            file_mtime = CASE WHEN excluded.file_mtime > 0 THEN excluded.file_mtime ELSE tracks.file_mtime END,
+            file_size = CASE WHEN excluded.file_size > 0 THEN excluded.file_size ELSE tracks.file_size END;
     )SQL";
 
     sqlite3_stmt* stmt = nullptr;
@@ -441,6 +482,8 @@ bool Database::upsertTracks(const QVector<Track>& tracks, bool newTracksToInbox)
         bindStr(17, t.artHash);
         sqlite3_bind_int(stmt, 18, inboxFlag);
         sqlite3_bind_int(stmt, 19, t.bpm);
+        sqlite3_bind_int64(stmt, 20, t.fileMtime);
+        sqlite3_bind_int64(stmt, 21, t.fileSize);
 
         sqlite3_step(stmt);
     }
@@ -448,6 +491,19 @@ bool Database::upsertTracks(const QVector<Track>& tracks, bool newTracksToInbox)
     sqlite3_finalize(stmt);
     sqlite3_exec(m_db, "COMMIT;", nullptr, nullptr, nullptr);
     return true;
+}
+
+QHash<QString, QPair<int64_t, int64_t>> Database::loadFileStamps() const {
+    QMutexLocker lock(&m_mutex);
+    QHash<QString, QPair<int64_t, int64_t>> stamps;
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(m_db, "SELECT path, file_mtime, file_size FROM tracks WHERE file_mtime > 0", -1, &stmt, nullptr) == SQLITE_OK) {
+        while (sqlite3_step(stmt) == SQLITE_ROW) {
+            stamps.insert(colText(stmt, 0), {sqlite3_column_int64(stmt, 1), sqlite3_column_int64(stmt, 2)});
+        }
+        sqlite3_finalize(stmt);
+    }
+    return stamps;
 }
 
 bool Database::updateTracksTags(const QVector<Track>& tracks) {
@@ -734,10 +790,13 @@ QStringList Database::distinctValuesForField(FilterField field) const {
         return out;
     }
 
-    if (field == FilterField::Genre) {
+    if (field == FilterField::Genre || field == FilterField::Artist) {
+        const char* colSql = (field == FilterField::Genre)
+                                 ? "SELECT DISTINCT genre FROM tracks WHERE is_inbox = 0 AND genre != ''"
+                                 : "SELECT DISTINCT artist FROM tracks WHERE is_inbox = 0 AND artist != ''";
         QSet<QString> seenLower;
         sqlite3_stmt* stmt = nullptr;
-        if (sqlite3_prepare_v2(m_db, "SELECT DISTINCT genre FROM tracks WHERE is_inbox = 0 AND genre != ''", -1, &stmt, nullptr) == SQLITE_OK) {
+        if (sqlite3_prepare_v2(m_db, colSql, -1, &stmt, nullptr) == SQLITE_OK) {
             while (sqlite3_step(stmt) == SQLITE_ROW) {
                 const QString raw = colText(stmt, 0);
                 for (const QString& part : raw.split(';', Qt::SkipEmptyParts)) {
@@ -752,7 +811,9 @@ QStringList Database::distinctValuesForField(FilterField field) const {
             sqlite3_finalize(stmt);
         }
         std::sort(out.begin(), out.end(), [](const QString& a, const QString& b) {
-            return a.compare(b, Qt::CaseInsensitive) < 0;
+            const QString ka = Database::ignoreLeadingArticles() ? stripLeadingArticle(a) : a;
+            const QString kb = Database::ignoreLeadingArticles() ? stripLeadingArticle(b) : b;
+            return ka.compare(kb, Qt::CaseInsensitive) < 0;
         });
         return out;
     }
@@ -854,18 +915,132 @@ bool Database::updateTrackPath(const QString& oldPath, const QString& newPath) {
     return true;
 }
 
-QString Database::buildSearchSql(const QString& searchText, QVariantList& bindValues) const {
+RuleGroup Database::parseSearchToRuleGroup(const QString& searchText) {
+    RuleGroup group;
+    group.logic = RuleGroup::Logic::All;
     const QString trimmed = searchText.trimmed();
-    if (trimmed.isEmpty()) return "1=1";
+    if (trimmed.isEmpty()) return group;
 
-    QString escaped = trimmed;
-    escaped.replace('\\', "\\\\");
-    escaped.replace('%', "\\%");
-    escaped.replace('_', "\\_");
-    const QString pat = "%" + escaped + "%";
+    // Tokenize respecting double-quoted phrases (e.g. artist:"pink floyd")
+    QStringList tokens;
+    QString cur;
+    bool inQuotes = false;
+    for (int i = 0; i < trimmed.size(); ++i) {
+        const QChar ch = trimmed[i];
+        if (ch == '"') {
+            inQuotes = !inQuotes;
+            continue;
+        }
+        if (ch.isSpace() && !inQuotes) {
+            if (!cur.isEmpty()) {
+                tokens.append(cur);
+                cur.clear();
+            }
+        } else {
+            cur.append(ch);
+        }
+    }
+    if (!cur.isEmpty()) tokens.append(cur);
 
-    for (int i = 0; i < 6; ++i) bindValues.append(pat);
-    return "(title LIKE ? ESCAPE '\\' OR artist LIKE ? ESCAPE '\\' OR album_artist LIKE ? ESCAPE '\\' OR album LIKE ? ESCAPE '\\' OR album_type LIKE ? ESCAPE '\\' OR genre LIKE ? ESCAPE '\\')";
+    for (QString tok : tokens) {
+        bool negated = false;
+        if (tok.startsWith('-') && tok.size() > 1) {
+            negated = true;
+            tok = tok.mid(1);
+        }
+
+        // Check comparison operators: >=, <=, >, <, :
+        QString key, opStr, val;
+        int opIdx = -1;
+        for (const char* opCStr : {">=", "<=", ">", "<", ":"}) {
+            const QString op = QString::fromLatin1(opCStr);
+            const int idx = tok.indexOf(op);
+            if (idx > 0) {
+                opIdx = idx;
+                key = tok.left(idx).toLower();
+                opStr = op;
+                val = tok.mid(idx + op.size()).trimmed();
+                break;
+            }
+        }
+
+        auto addNumeric = [&](FilterField f) {
+            if (val.isEmpty()) return;
+            // Support range syntax e.g. year:1980-1989 or bpm:110-130
+            if (opStr == ":" && val.contains('-')) {
+                const QStringList parts = val.split('-', Qt::SkipEmptyParts);
+                if (parts.size() == 2) {
+                    group.conditions.append({f, FilterOp::GreaterOrEqual, parts[0].trimmed()});
+                    group.conditions.append({f, FilterOp::LessOrEqual, parts[1].trimmed()});
+                    return;
+                }
+            }
+            FilterOp op = FilterOp::Is;
+            if (opStr == ">=") op = negated ? FilterOp::LessThan : FilterOp::GreaterOrEqual;
+            else if (opStr == "<=") op = negated ? FilterOp::GreaterThan : FilterOp::LessOrEqual;
+            else if (opStr == ">") op = negated ? FilterOp::LessOrEqual : FilterOp::GreaterThan;
+            else if (opStr == "<") op = negated ? FilterOp::GreaterOrEqual : FilterOp::LessThan;
+            else op = negated ? FilterOp::IsNot : FilterOp::Is;
+            group.conditions.append({f, op, val});
+        };
+
+        bool handled = false;
+        if (opIdx > 0 && !val.isEmpty()) {
+            if (key == "genre" || key == "g") {
+                group.conditions.append({FilterField::Genre, negated ? FilterOp::DoesNotContain : FilterOp::Contains, val});
+                handled = true;
+            } else if (key == "artist" || key == "a") {
+                group.conditions.append({FilterField::Artist, negated ? FilterOp::DoesNotContain : FilterOp::Contains, val});
+                handled = true;
+            } else if (key == "albumartist" || key == "aa") {
+                group.conditions.append({FilterField::AlbumArtist, negated ? FilterOp::DoesNotContain : FilterOp::Contains, val});
+                handled = true;
+            } else if (key == "album" || key == "alb") {
+                group.conditions.append({FilterField::Album, negated ? FilterOp::DoesNotContain : FilterOp::Contains, val});
+                handled = true;
+            } else if (key == "title" || key == "t") {
+                group.conditions.append({FilterField::Title, negated ? FilterOp::DoesNotContain : FilterOp::Contains, val});
+                handled = true;
+            } else if (key == "format" || key == "fmt" || key == "ext") {
+                group.conditions.append({FilterField::Format, negated ? FilterOp::IsNot : FilterOp::Is, val});
+                handled = true;
+            } else if (key == "type" || key == "albumtype") {
+                group.conditions.append({FilterField::AlbumType, negated ? FilterOp::DoesNotContain : FilterOp::Contains, val});
+                handled = true;
+            } else if (key == "path" || key == "folder") {
+                group.conditions.append({FilterField::Path, negated ? FilterOp::DoesNotContain : FilterOp::Contains, val});
+                handled = true;
+            } else if (key == "year" || key == "y") {
+                addNumeric(FilterField::Year);
+                handled = true;
+            } else if (key == "rating" || key == "r") {
+                addNumeric(FilterField::Rating);
+                handled = true;
+            } else if (key == "bpm") {
+                addNumeric(FilterField::Bpm);
+                handled = true;
+            } else if (key == "plays" || key == "playcount") {
+                addNumeric(FilterField::PlayCount);
+                handled = true;
+            } else if (key == "bitrate" || key == "kbps") {
+                addNumeric(FilterField::Bitrate);
+                handled = true;
+            }
+        }
+
+        if (!handled) {
+            group.conditions.append({FilterField::AnyField,
+                                     negated ? FilterOp::DoesNotContain : FilterOp::Contains,
+                                     tok});
+        }
+    }
+
+    return group;
+}
+
+QString Database::buildSearchSql(const QString& searchText, QVariantList& bindValues) const {
+    const RuleGroup rg = parseSearchToRuleGroup(searchText);
+    return rg.isEmpty() ? QStringLiteral("1=1") : rg.toSql(bindValues);
 }
 
 QVector<Album> Database::queryAlbums(const RuleGroup& rules,
