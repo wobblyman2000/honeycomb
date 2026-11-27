@@ -26,6 +26,8 @@
 #include <QXmlStreamReader>
 #include <QXmlStreamWriter>
 #include <QDateTime>
+#include <QDBusInterface>
+#include <QDBusReply>
 #include <QDesktopServices>
 #include <QDialogButtonBox>
 #include <QDir>
@@ -5181,15 +5183,62 @@ void MainWindow::notifyTrackChange(const Track& t) {
     if (!m_notifyTrackChange || isActiveWindow()) return;
     const QString summary = t.title.isEmpty() ? "Now Playing" : t.title;
     const QString body = t.album.isEmpty() ? t.artist : QString("%1 — %2").arg(t.artist, t.album);
-    const QString artPath = artFileForHash(t.artHash);
+
+    QString artPath = artFileForHash(t.artHash);
+    QPixmap artPix;
+    if (m_artCache) {
+        artPix = m_artCache->getFullArtwork(t.artHash, 128);
+        if (artPath.isEmpty() && !artPix.isNull() && !m_artCacheDir.isEmpty()) {
+            const QString tmpArt = m_artCacheDir + "/notify_cover.png";
+            if (artPix.save(tmpArt, "PNG")) artPath = tmpArt;
+        }
+    }
+
+    // Native freedesktop D-Bus notification (renders full album art on Plasma, GNOME, XFCE, Cinnamon, etc.)
+    static quint32 lastNotifyId = 0;
+    QDBusInterface notifyIface(
+        "org.freedesktop.Notifications",
+        "/org/freedesktop/Notifications",
+        "org.freedesktop.Notifications",
+        QDBusConnection::sessionBus());
+    if (notifyIface.isValid()) {
+        QVariantMap hints;
+        hints["transient"] = true;
+        hints["category"] = QStringLiteral("x-gnome.music");
+        if (!artPath.isEmpty()) {
+            const QString fileUri = QUrl::fromLocalFile(artPath).toString();
+            hints["image-path"] = fileUri;
+            hints["image_path"] = fileUri;
+        }
+        QDBusReply<quint32> reply = notifyIface.call(
+            "Notify",
+            QStringLiteral("Honeycomb"),
+            lastNotifyId,
+            artPath.isEmpty() ? QStringLiteral("honeycomb") : artPath,
+            summary,
+            body,
+            QStringList(),
+            hints,
+            3500);
+        if (reply.isValid()) {
+            lastNotifyId = reply.value();
+            return;
+        }
+    }
 
     if (!QStandardPaths::findExecutable("notify-send").isEmpty()) {
         QStringList args = {"-a", "Honeycomb", "-t", "3500"};
-        if (!artPath.isEmpty()) args << "-i" << artPath;
+        if (!artPath.isEmpty()) {
+            args << "-i" << artPath << "-h" << ("string:image-path:" + QUrl::fromLocalFile(artPath).toString());
+        }
         args << summary << body;
         QProcess::startDetached("notify-send", args);
     } else if (m_trayIcon && m_trayIcon->isVisible()) {
-        m_trayIcon->showMessage(summary, body, QSystemTrayIcon::Information, 3500);
+        if (!artPix.isNull()) {
+            m_trayIcon->showMessage(summary, body, QIcon(artPix), 3500);
+        } else {
+            m_trayIcon->showMessage(summary, body, QSystemTrayIcon::Information, 3500);
+        }
     }
 }
 
