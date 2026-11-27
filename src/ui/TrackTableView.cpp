@@ -17,7 +17,7 @@ namespace honeycomb {
 
 namespace {
 
-constexpr int kColumnCount = 17;
+constexpr int kColumnCount = 18;
 
 QString formatDuration(int64_t ms) {
     const int64_t secs = ms / 1000;
@@ -72,10 +72,11 @@ QVariant TrackTableModel::data(const QModelIndex& index, int role) const {
     case 10: return t.playCount > 0 ? QString::number(t.playCount) : "";
     case 11: return formatEpoch(t.lastPlayed);
     case 12: return formatEpoch(t.dateAdded);
-    case 13: return t.rating > 0 ? QString("★").repeated(t.rating) + QString("☆").repeated(5 - t.rating) : QString("☆☆☆☆☆");
+    case 13: return formatStarRating(t.rating);
     case 14: return formatDuration(t.durationMs);
     case 15: return t.path;
     case 16: return t.mood;
+    case 17: return t.bpm > 0 ? QString::number(t.bpm) : "";
     default: return {};
     }
 }
@@ -100,6 +101,7 @@ QVariant TrackTableModel::headerData(int section, Qt::Orientation orientation, i
     case 14: return "Time";
     case 15: return "File Path";
     case 16: return "Mood";
+    case 17: return "BPM";
     default: return {};
     }
 }
@@ -204,9 +206,9 @@ void TrackTableView::mousePressEvent(QMouseEvent* event) {
         if (idx.isValid() && idx.column() == 13 && idx.row() < m_model->tracks().size()) {
             const QRect rect = visualRect(idx);
             const double relX = qBound(0.0, double(event->pos().x() - rect.left()) / qMax(1, rect.width()), 1.0);
-            int newRating = qBound(1, static_cast<int>(relX * 5.0) + 1, 5);
+            int newRating = qBound(1, static_cast<int>(relX * 10.0) + 1, 10);
             const Track& t = m_model->tracks().at(idx.row());
-            if (newRating == t.rating) newRating = 0; // clicking same star clears rating
+            if (newRating == t.rating) newRating = 0; // clicking same half-star clears rating
             emit trackRatingChanged(t.id, newRating);
             updateTrackRating(t.id, newRating);
             event->accept();
@@ -239,9 +241,10 @@ void TrackTableView::applyDefaultColumns() {
     setColumnWidth(14, 60);  // Time
     setColumnWidth(15, 280); // File Path
     setColumnWidth(16, 110); // Mood
+    setColumnWidth(17, 62);  // BPM
 
     // Hide optional extra columns by default (user can enable via header right-click)
-    for (int col : {4, 7, 9, 10, 11, 12, 15, 16}) {
+    for (int col : {4, 7, 9, 10, 11, 12, 15, 16, 17}) {
         setColumnHidden(col, true);
     }
 }

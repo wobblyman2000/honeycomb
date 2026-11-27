@@ -21,16 +21,31 @@ struct Track {
     int bitrate = 0;
     int sampleRate = 0;
     QString format;
-    int rating = 0; // 0..5
+    int rating = 0; // 0..10 (half-star units: 0 = unrated, 1 = 0.5★, ..., 10 = 5.0★)
     int playCount = 0;
     int64_t dateAdded = 0; // Unix timestamp (seconds)
     int64_t lastPlayed = 0;
     bool isCompilation = false;
     QString albumType;
     QString mood;
+    int bpm = 0;
     QMap<QString, QString> customTags;
     QString artHash;
 };
+
+inline QString formatStarRating(int halfStars) {
+    const int hs = qBound(0, halfStars, 10);
+    if (hs == 0) return QStringLiteral("☆☆☆☆☆");
+    QString out;
+    out.reserve(5);
+    for (int i = 0; i < 5; ++i) {
+        const int rem = hs - i * 2;
+        if (rem >= 2) out += QChar(0x2605);      // ★
+        else if (rem == 1) out += QChar(0x00BD); // ½
+        else out += QChar(0x2606);               // ☆
+    }
+    return out;
+}
 
 struct Album {
     QString album;

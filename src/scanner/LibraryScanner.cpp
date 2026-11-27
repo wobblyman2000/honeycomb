@@ -147,6 +147,15 @@ Track scanFile(const QFileInfo& fi, const QString& artCacheDir, QHash<QString, Q
     if (props.contains("MOOD") && !props["MOOD"].isEmpty()) {
         t.mood = QString::fromStdWString(props["MOOD"].front().toWString()).trimmed();
     }
+    for (const char* bpmKey : {"BPM", "TBPM"}) {
+        if (props.contains(bpmKey) && !props[bpmKey].isEmpty()) {
+            const int v = static_cast<int>(qRound(QString::fromStdWString(props[bpmKey].front().toWString()).trimmed().toDouble()));
+            if (v > 0 && v < 400) {
+                t.bpm = v;
+                break;
+            }
+        }
+    }
 
     if (const TagLib::AudioProperties* ap = ref.audioProperties()) {
         t.durationMs = static_cast<int64_t>(ap->lengthInMilliseconds());

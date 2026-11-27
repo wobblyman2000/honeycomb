@@ -21,6 +21,7 @@ enum class FilterField {
     Path,
     Rating,
     PlayCount,
+    Bpm,
     IsCompilation,
     DateAddedDaysAgo
 };

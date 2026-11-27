@@ -44,6 +44,7 @@ public:
     QVector<Track> queryInboxTracks(const QString& searchText = QString()) const;
     void incrementPlayCount(const QString& path);
     void setTrackRating(int64_t trackId, int rating);
+    bool setTrackBpm(const QString& path, int bpm);
     bool setAlbumType(const QString& album, const QString& albumArtist, bool isCompilation, const QString& albumType);
     QStringList distinctAlbumTypes() const;
     QStringList distinctValuesForField(FilterField field) const;

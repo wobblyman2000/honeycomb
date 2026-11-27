@@ -22,6 +22,7 @@
 #include "ui/LyricsReader.h"
 #include "ui/MiniPlayerWindow.h"
 #include "ui/MusicExplorerPage.h"
+#include "ui/NowPlayingPage.h"
 #include "ui/RadioPodcastPages.h"
 #include "ui/SpectrumWidget.h"
 #include "ui/StarRatingWidget.h"
@@ -125,7 +126,10 @@ private:
     void openCdRipperDialog();
     void openDspSleepDialog();
     void openAppearanceDialog();
+    void openPlaylistMixerDialog();
+    void openBpmAnalyzer(const QVector<Track>& tracks = QVector<Track>());
     void applyUiDensity(int rowHeightPx);
+    void activateNowPlaying();
     void activateAudiobooks();
     void setScanNewToInbox(bool enabled);
     void applySleepTimerConfig(const SleepTimerConfig& cfg);
@@ -137,6 +141,7 @@ private:
         QString title = "All Music";
         QString collectionId;
         QString playlistId;
+        bool isNowPlaying = false;
         bool isInbox = false;
         bool isAudiobooks = false;
         bool isRadio = false;
@@ -272,6 +277,7 @@ private:
     QLabel* m_scanStatusLabel = nullptr;
     QWidget* m_inboxBar = nullptr;
     QCheckBox* m_inboxQuarantineCheck = nullptr;
+    QCheckBox* m_inboxAutoOrganizeCheck = nullptr;
     bool m_scanNewToInbox = false;
 
     // Center Top Bar, Column Browser & Views
@@ -313,6 +319,7 @@ private:
     RadioPage* m_radioPage = nullptr;
     PodcastPage* m_podcastPage = nullptr;
     AudiobooksPage* m_audiobooksPage = nullptr;
+    NowPlayingPage* m_nowPlayingPage = nullptr;
     MusicExplorerPage* m_explorerPage = nullptr;
     StatsHistoryPage* m_statsPage = nullptr;
     FolderTreePage* m_folderPage = nullptr;

@@ -224,11 +224,12 @@ bool Database::initSchema() {
         return false;
     }
 
-    // Migrate existing databases that lack album_type, is_inbox, mood, or custom_tags
+    // Migrate existing databases that lack album_type, is_inbox, mood, custom_tags, or bpm
     bool hasAlbumType = false;
     bool hasIsInbox = false;
     bool hasMood = false;
     bool hasCustomTags = false;
+    bool hasBpm = false;
     sqlite3_stmt* pragmaStmt = nullptr;
     if (sqlite3_prepare_v2(m_db, "PRAGMA table_info(tracks)", -1, &pragmaStmt, nullptr) == SQLITE_OK) {
         while (sqlite3_step(pragmaStmt) == SQLITE_ROW) {
@@ -237,6 +238,7 @@ bool Database::initSchema() {
             else if (col == "is_inbox") hasIsInbox = true;
             else if (col == "mood") hasMood = true;
             else if (col == "custom_tags") hasCustomTags = true;
+            else if (col == "bpm") hasBpm = true;
         }
         sqlite3_finalize(pragmaStmt);
     }
@@ -252,6 +254,22 @@ bool Database::initSchema() {
     if (!hasCustomTags) {
         sqlite3_exec(m_db, "ALTER TABLE tracks ADD COLUMN custom_tags TEXT NOT NULL DEFAULT '';", nullptr, nullptr, nullptr);
     }
+    if (!hasBpm) {
+        sqlite3_exec(m_db, "ALTER TABLE tracks ADD COLUMN bpm INTEGER NOT NULL DEFAULT 0;", nullptr, nullptr, nullptr);
+    }
+
+    // One-time upgrade of 0..5 star ratings to 0..10 half-star units
+    int userVer = 0;
+    sqlite3_stmt* verStmt = nullptr;
+    if (sqlite3_prepare_v2(m_db, "PRAGMA user_version;", -1, &verStmt, nullptr) == SQLITE_OK) {
+        if (sqlite3_step(verStmt) == SQLITE_ROW) userVer = sqlite3_column_int(verStmt, 0);
+        sqlite3_finalize(verStmt);
+    }
+    if (userVer < 2) {
+        sqlite3_exec(m_db, "UPDATE tracks SET rating = rating * 2 WHERE rating BETWEEN 1 AND 5;", nullptr, nullptr, nullptr);
+        sqlite3_exec(m_db, "PRAGMA user_version = 2;", nullptr, nullptr, nullptr);
+    }
+
     sqlite3_exec(m_db, "CREATE INDEX IF NOT EXISTS idx_tracks_album_type ON tracks(album_type);", nullptr, nullptr, nullptr);
     sqlite3_exec(m_db, "CREATE INDEX IF NOT EXISTS idx_tracks_is_inbox ON tracks(is_inbox);", nullptr, nullptr, nullptr);
 
@@ -366,8 +384,8 @@ bool Database::upsertTracks(const QVector<Track>& tracks, bool newTracksToInbox)
         INSERT INTO tracks (
             path, title, artist, album_artist, album, genre, year,
             track_number, disc_number, duration_ms, bitrate, sample_rate,
-            format, date_added, is_compilation, album_type, art_hash, is_inbox
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            format, date_added, is_compilation, album_type, art_hash, is_inbox, bpm
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(path) DO UPDATE SET
             title = excluded.title,
             artist = excluded.artist,
@@ -383,7 +401,8 @@ bool Database::upsertTracks(const QVector<Track>& tracks, bool newTracksToInbox)
             format = excluded.format,
             is_compilation = excluded.is_compilation,
             album_type = CASE WHEN excluded.album_type != '' THEN excluded.album_type ELSE tracks.album_type END,
-            art_hash = CASE WHEN excluded.art_hash != '' THEN excluded.art_hash ELSE tracks.art_hash END;
+            art_hash = CASE WHEN excluded.art_hash != '' THEN excluded.art_hash ELSE tracks.art_hash END,
+            bpm = CASE WHEN excluded.bpm > 0 THEN excluded.bpm ELSE tracks.bpm END;
     )SQL";
 
     sqlite3_stmt* stmt = nullptr;
@@ -421,6 +440,7 @@ bool Database::upsertTracks(const QVector<Track>& tracks, bool newTracksToInbox)
         bindStr(16, t.albumType);
         bindStr(17, t.artHash);
         sqlite3_bind_int(stmt, 18, inboxFlag);
+        sqlite3_bind_int(stmt, 19, t.bpm);
 
         sqlite3_step(stmt);
     }
@@ -597,11 +617,25 @@ void Database::setTrackRating(int64_t trackId, int rating) {
     QMutexLocker lock(&m_mutex);
     sqlite3_stmt* stmt = nullptr;
     if (sqlite3_prepare_v2(m_db, "UPDATE tracks SET rating = ? WHERE id = ?", -1, &stmt, nullptr) == SQLITE_OK) {
-        sqlite3_bind_int(stmt, 1, qBound(0, rating, 5));
+        sqlite3_bind_int(stmt, 1, qBound(0, rating, 10));
         sqlite3_bind_int64(stmt, 2, trackId);
         sqlite3_step(stmt);
         sqlite3_finalize(stmt);
     }
+}
+
+bool Database::setTrackBpm(const QString& path, int bpm) {
+    QMutexLocker lock(&m_mutex);
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(m_db, "UPDATE tracks SET bpm = ? WHERE path = ?", -1, &stmt, nullptr) != SQLITE_OK) {
+        return false;
+    }
+    sqlite3_bind_int(stmt, 1, qBound(0, bpm, 400));
+    const QByteArray p = path.toUtf8();
+    sqlite3_bind_text(stmt, 2, p.constData(), p.size(), SQLITE_TRANSIENT);
+    const bool ok = (sqlite3_step(stmt) == SQLITE_DONE);
+    sqlite3_finalize(stmt);
+    return ok;
 }
 
 bool Database::setAlbumType(const QString& album,
@@ -911,7 +945,7 @@ QVector<Track> Database::queryTracks(const RuleGroup& rules,
     const QString sql = QString(
         "SELECT id, path, title, artist, album_artist, album, genre, year, "
         "       track_number, disc_number, duration_ms, bitrate, sample_rate, "
-        "       format, rating, play_count, date_added, last_played, is_compilation, album_type, art_hash, mood, custom_tags "
+        "       format, rating, play_count, date_added, last_played, is_compilation, album_type, art_hash, mood, custom_tags, bpm "
         "FROM tracks "
         "WHERE is_inbox = 0 AND (%1) AND (%2) AND (%3) "
         "%4"
@@ -946,6 +980,7 @@ QVector<Track> Database::queryTracks(const RuleGroup& rules,
             t.artHash = colText(stmt, 20);
             t.mood = colText(stmt, 21);
             t.customTags = CustomTagsManager::deserializeCustomTags(colText(stmt, 22));
+            t.bpm = sqlite3_column_int(stmt, 23);
             tracks.append(t);
         }
         sqlite3_finalize(stmt);

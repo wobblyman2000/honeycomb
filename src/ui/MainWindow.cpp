@@ -5,6 +5,7 @@
 #include "AutoTagDialog.h"
 #include "AutoTagFilenameDialog.h"
 #include "BatchTagToolsDialog.h"
+#include "BpmAnalyzerDialog.h"
 #include "CdRipperDialog.h"
 #include "ConvertDialog.h"
 #include "CoverArtDialog.h"
@@ -12,6 +13,7 @@
 #include "DeviceSyncDialog.h"
 #include "EqualizerDialog.h"
 #include "LibraryHealthDialog.h"
+#include "PlaylistMixerDialog.h"
 #include "ReplayGainDialog.h"
 #include "RuleBuilderDialog.h"
 #include "ShortcutsDialog.h"
@@ -561,35 +563,60 @@ void MainWindow::setupUi() {
     m_inboxQuarantineCheck = new QCheckBox("Send new scanned files to Inbox", m_inboxBar);
     m_inboxQuarantineCheck->setChecked(m_scanNewToInbox);
     m_inboxQuarantineCheck->setToolTip("When checked, newly discovered files during library rescans or folder additions go to Inbox first instead of directly into the Main Library");
+    m_inboxAutoOrganizeCheck = new QCheckBox("Auto-organize on Move", m_inboxBar);
+    m_inboxAutoOrganizeCheck->setChecked(QSettings("Honeycomb", "Honeycomb").value("library/inboxAutoOrganize", false).toBool());
+    m_inboxAutoOrganizeCheck->setToolTip("Open Auto-Organize to move & rename files into your Main Library folder structure when promoting tracks from Inbox");
+    connect(m_inboxAutoOrganizeCheck, &QCheckBox::toggled, this, [](bool on) {
+        QSettings("Honeycomb", "Honeycomb").setValue("library/inboxAutoOrganize", on);
+    });
     auto* inboxAddBtn = new QPushButton("+ Scan Folder to Inbox...", m_inboxBar);
     auto* inboxPromoteSelBtn = new QPushButton("Move Selected to Library", m_inboxBar);
     auto* inboxPromoteAllBtn = new QPushButton("Move All to Library", m_inboxBar);
     inboxLayout->addWidget(inboxInfo, 1);
     inboxLayout->addWidget(m_inboxQuarantineCheck);
+    inboxLayout->addWidget(m_inboxAutoOrganizeCheck);
     inboxLayout->addWidget(inboxAddBtn);
     inboxLayout->addWidget(inboxPromoteSelBtn);
     inboxLayout->addWidget(inboxPromoteAllBtn);
     centerLayout->addWidget(m_inboxBar);
 
-    connect(m_inboxQuarantineCheck, &QCheckBox::toggled, this, &MainWindow::setScanNewToInbox);
-    connect(inboxAddBtn, &QPushButton::clicked, this, &MainWindow::onScanFolderToInbox);
-    connect(inboxPromoteSelBtn, &QPushButton::clicked, this, [this]() {
-        const QStringList paths = m_trackTable->selectedTrackPaths();
+    auto promotePathsWithOptionalOrganize = [this](const QStringList& paths) {
         if (paths.isEmpty()) return;
-        m_db.promoteInboxTracks(paths);
+        QStringList finalPaths = paths;
+        if (m_inboxAutoOrganizeCheck && m_inboxAutoOrganizeCheck->isChecked()) {
+            const auto allInbox = m_db.queryInboxTracks();
+            QSet<QString> pathSet(paths.begin(), paths.end());
+            QVector<Track> selectedTracks;
+            for (const Track& t : allInbox) {
+                if (pathSet.contains(t.path)) selectedTracks.append(t);
+            }
+            if (!selectedTracks.isEmpty()) {
+                openAutoOrganize(selectedTracks);
+                // Re-query remaining inbox tracks matching same IDs in case paths changed after Auto-Organize
+                QSet<int64_t> ids;
+                for (const Track& t : selectedTracks) ids.insert(t.id);
+                finalPaths.clear();
+                for (const Track& t : m_db.queryInboxTracks()) {
+                    if (ids.contains(t.id)) finalPaths.append(t.path);
+                }
+            }
+        }
+        m_db.promoteInboxTracks(finalPaths);
         loadCollectionsSidebar();
         refreshCurrentView(false);
         m_scanStatusLabel->setText(QString("%1 tracks in library").arg(m_db.trackCount()));
+    };
+
+    connect(m_inboxQuarantineCheck, &QCheckBox::toggled, this, &MainWindow::setScanNewToInbox);
+    connect(inboxAddBtn, &QPushButton::clicked, this, &MainWindow::onScanFolderToInbox);
+    connect(inboxPromoteSelBtn, &QPushButton::clicked, this, [this, promotePathsWithOptionalOrganize]() {
+        promotePathsWithOptionalOrganize(m_trackTable->selectedTrackPaths());
     });
-    connect(inboxPromoteAllBtn, &QPushButton::clicked, this, [this]() {
+    connect(inboxPromoteAllBtn, &QPushButton::clicked, this, [this, promotePathsWithOptionalOrganize]() {
         const auto tracks = m_db.queryInboxTracks();
         QStringList paths;
         for (const Track& t : tracks) paths.append(t.path);
-        if (paths.isEmpty()) return;
-        m_db.promoteInboxTracks(paths);
-        loadCollectionsSidebar();
-        refreshCurrentView(false);
-        m_scanStatusLabel->setText(QString("%1 tracks in library").arg(m_db.trackCount()));
+        promotePathsWithOptionalOrganize(paths);
     });
 
     // Thumbnail Browser (visual tile filter by Decade, Genre, Artist, Custom/Virtual Tags)
@@ -616,12 +643,14 @@ void MainWindow::setupUi() {
     m_radioPage = new RadioPage(&m_db, m_viewStack);
     m_podcastPage = new PodcastPage(&m_db, m_viewStack);
     m_audiobooksPage = new AudiobooksPage(&m_db, m_viewStack);
+    m_nowPlayingPage = new NowPlayingPage(&m_db, m_artCache, m_viewStack);
     m_explorerPage = new MusicExplorerPage(&m_db, m_artCache, m_viewStack);
     m_statsPage = new StatsHistoryPage(&m_db, m_viewStack);
     m_folderPage = new FolderTreePage(&m_db, m_artCache, m_viewStack);
     m_viewStack->addWidget(m_radioPage);
     m_viewStack->addWidget(m_podcastPage);
     m_viewStack->addWidget(m_audiobooksPage);
+    m_viewStack->addWidget(m_nowPlayingPage);
     m_viewStack->addWidget(m_explorerPage);
     m_viewStack->addWidget(m_statsPage);
     m_viewStack->addWidget(m_folderPage);
@@ -639,6 +668,63 @@ void MainWindow::setupUi() {
             });
         }
     });
+    connect(m_nowPlayingPage, &NowPlayingPage::playQueueIndexRequested, this, &MainWindow::playTrackAtIndex);
+    connect(m_nowPlayingPage, &NowPlayingPage::removeQueueIndexRequested, this, [this](int idx) {
+        if (idx < 0 || idx >= m_queue.size()) return;
+        m_queue.removeAt(idx);
+        if (idx < m_queueIndex) --m_queueIndex;
+        else if (idx == m_queueIndex) {
+            if (m_queue.isEmpty()) { m_queueIndex = -1; activeStop(); }
+            else playTrackAtIndex(qMin(idx, static_cast<int>(m_queue.size()) - 1));
+        }
+        refreshQueueWidget();
+    });
+    connect(m_nowPlayingPage, &NowPlayingPage::moveQueueIndexRequested, this, [this](int fromIdx, int toIdx) {
+        if (fromIdx < 0 || fromIdx >= m_queue.size() || toIdx < 0 || toIdx >= m_queue.size() || fromIdx == toIdx) return;
+        m_queue.move(fromIdx, toIdx);
+        if (m_queueIndex == fromIdx) m_queueIndex = toIdx;
+        else if (fromIdx < m_queueIndex && toIdx >= m_queueIndex) --m_queueIndex;
+        else if (fromIdx > m_queueIndex && toIdx <= m_queueIndex) ++m_queueIndex;
+        refreshQueueWidget();
+    });
+    connect(m_nowPlayingPage, &NowPlayingPage::shuffleQueueRequested, this, [this]() {
+        if (m_queue.size() <= 1) return;
+        Track current;
+        const bool hasCur = (m_queueIndex >= 0 && m_queueIndex < m_queue.size());
+        if (hasCur) {
+            current = m_queue.takeAt(m_queueIndex);
+        }
+        std::shuffle(m_queue.begin(), m_queue.end(), *QRandomGenerator::global());
+        if (hasCur) {
+            m_queue.prepend(current);
+            m_queueIndex = 0;
+        }
+        refreshQueueWidget();
+    });
+    connect(m_nowPlayingPage, &NowPlayingPage::clearQueueRequested, this, [this]() {
+        m_queue.clear();
+        m_queueIndex = -1;
+        activeStop();
+        refreshQueueWidget();
+    });
+    connect(m_nowPlayingPage, &NowPlayingPage::saveQueueAsPlaylistRequested, this, [this]() {
+        if (m_queue.isEmpty()) return;
+        QStringList paths;
+        for (const Track& t : m_queue) paths.append(t.path);
+        onNewPlaylist(paths);
+    });
+    connect(m_nowPlayingPage, &NowPlayingPage::ratingChangedRequested, this, [this](int rating) {
+        if (m_queueIndex >= 0 && m_queueIndex < m_queue.size()) {
+            Track& cur = m_queue[m_queueIndex];
+            cur.rating = rating;
+            m_db.setTrackRating(cur.id, rating);
+            if (m_npRating) m_npRating->setRating(rating);
+            if (m_transportRating) m_transportRating->setRating(rating);
+            if (m_trackTable) m_trackTable->updateTrackRating(cur.id, rating);
+        }
+    });
+    connect(m_nowPlayingPage, &NowPlayingPage::playNextTrackRequested, this, &MainWindow::playNextTrack);
+    connect(m_nowPlayingPage, &NowPlayingPage::enqueueTrackRequested, this, &MainWindow::enqueueTrack);
     connect(m_explorerPage, &MusicExplorerPage::playTracksRequested, this, &MainWindow::playQueue);
     connect(m_explorerPage, &MusicExplorerPage::findArtistInLibraryRequested, this, &MainWindow::findArtist);
     connect(m_statsPage, &StatsHistoryPage::playTracksRequested, this, &MainWindow::playQueue);
@@ -1319,6 +1405,10 @@ void MainWindow::setupUi() {
     connect(m_sidebarList, &QListWidget::itemClicked, this, [this](QListWidgetItem* item) {
         const QString id = item->data(Qt::UserRole).toString();
         if (id.isEmpty()) return;
+        if (id == "__now_playing__") {
+            activateNowPlaying();
+            return;
+        }
         if (id == "__inbox__") {
             activateInbox();
             return;
@@ -2010,6 +2100,12 @@ void MainWindow::loadCollectionsSidebar() {
     };
 
     addHeader("LIBRARY");
+    {
+        auto* npItem = new QListWidgetItem("  ▶ Now Playing");
+        npItem->setData(Qt::UserRole, "__now_playing__");
+        npItem->setData(Qt::UserRole + 1, false);
+        m_sidebarList->addItem(npItem);
+    }
     for (const auto& c : m_collections) {
         if (c.isSystem) {
             auto* item = new QListWidgetItem("  " + c.name);
@@ -3120,6 +3216,7 @@ void MainWindow::updateNowPlayingPanel(const Track& t) {
         m_transportTrackLabel->setToolTip(QString("%1 — %2 (%3)").arg(t.artist, t.title, t.album));
     }
     if (m_transportRating) m_transportRating->setRating(t.rating);
+    if (m_nowPlayingPage) m_nowPlayingPage->updateNowPlaying(t);
     if (m_waveform) m_waveform->setTrack(t.path, t.durationMs / 1000.0);
     if (m_detailsLabel) {
         const qint64 bytes = QFileInfo(t.path).size();
@@ -3276,6 +3373,7 @@ void MainWindow::refreshQueueWidget() {
     if (m_queueIndex >= 0 && m_queueIndex < m_queueList->count()) {
         m_queueList->scrollToItem(m_queueList->item(m_queueIndex));
     }
+    if (m_nowPlayingPage) m_nowPlayingPage->updateQueue(m_queue, m_queueIndex);
     if (m_statusRightLabel) {
         const qint64 totalSec = queuedMs / 1000;
         const qint64 hrs = totalSec / 3600;
@@ -3993,6 +4091,58 @@ void MainWindow::openAppearanceDialog() {
     dlg.exec();
 }
 
+void MainWindow::openPlaylistMixerDialog() {
+    PlaylistMixerDialog dlg(&m_db, m_collections, m_playlists, this);
+    if (dlg.exec() != QDialog::Accepted) return;
+
+    if (dlg.playImmediately() && !dlg.generatedTracks().isEmpty()) {
+        playQueue(dlg.generatedTracks(), 0);
+        activateNowPlaying();
+    } else if (!dlg.savedPlaylistId().isEmpty()) {
+        loadCollectionsSidebar();
+        activatePlaylist(dlg.savedPlaylistId());
+    }
+}
+
+void MainWindow::openBpmAnalyzer(const QVector<Track>& tracks) {
+    QVector<Track> target = tracks;
+    if (target.isEmpty()) {
+        target = m_db.queryTracks(RuleGroup{}, QString(), SortOrder::AlbumArtistYear);
+    }
+    if (target.isEmpty()) {
+        QMessageBox::information(this, "BPM Analyzer", "No tracks found in library to analyze.");
+        return;
+    }
+    BpmAnalyzerDialog dlg(&m_db, target, this);
+    dlg.exec();
+    if (dlg.hasChanges()) {
+        refreshCurrentView(false);
+    }
+}
+
+void MainWindow::activateNowPlaying() {
+    m_viewingInbox = false;
+    if (m_inboxBar) m_inboxBar->setVisible(false);
+    if (m_trackTable) m_trackTable->setInboxMode(false);
+    m_activePlaylistId.clear();
+    m_activeCollectionId.clear();
+    closeAlbumDrawer();
+    if (m_nowPlayingPage) {
+        if (m_queueIndex >= 0 && m_queueIndex < m_queue.size()) {
+            m_nowPlayingPage->updateNowPlaying(m_queue[m_queueIndex]);
+        }
+        m_nowPlayingPage->updateQueue(m_queue, m_queueIndex);
+        m_nowPlayingPage->setLyrics(m_currentLyrics, m_lyricsStatusLabel ? m_lyricsStatusLabel->text() : QString());
+        if (m_bioTextLabel) {
+            QPixmap bioPm = (m_bioPhotoLabel && m_bioPhotoLabel->isVisible()) ? m_bioPhotoLabel->pixmap() : QPixmap();
+            m_nowPlayingPage->setArtistBio(m_bioTextLabel->text(), bioPm);
+        }
+        m_viewStack->setCurrentWidget(m_nowPlayingPage);
+    }
+    updateStatusSelection("Now Playing");
+    updateCurrentTabTitle("Now Playing");
+}
+
 void MainWindow::applyUiDensity(int rowHeightPx) {
     const int h = qBound(20, rowHeightPx, 44);
     if (m_trackTable && m_trackTable->verticalHeader()) {
@@ -4347,6 +4497,8 @@ void MainWindow::rebuildLibraryMenu() {
     inboxQuarAct->setChecked(m_scanNewToInbox);
     connect(inboxQuarAct, &QAction::toggled, this, &MainWindow::setScanNewToInbox);
     connect(m_libraryMenu->addAction("Library Health & Duplicate Finder..."), &QAction::triggered, this, &MainWindow::openLibraryHealthDialog);
+    connect(m_libraryMenu->addAction("Playlist Mixer..."), &QAction::triggered, this, &MainWindow::openPlaylistMixerDialog);
+    connect(m_libraryMenu->addAction("Analyze BPM (Tempo)..."), &QAction::triggered, this, [this]() { openBpmAnalyzer(); });
     connect(m_libraryMenu->addAction("Rip Audio CD..."), &QAction::triggered, this, &MainWindow::openCdRipperDialog);
     connect(m_libraryMenu->addAction("Sync to USB / Portable Device..."), &QAction::triggered, this, &MainWindow::openDeviceSyncDialog);
     m_libraryMenu->addSeparator();
@@ -4688,6 +4840,7 @@ void MainWindow::saveCurrentTabState() {
     BrowseTabState& st = m_tabStates[idx];
     st.collectionId = m_activeCollectionId;
     st.playlistId = m_activePlaylistId;
+    st.isNowPlaying = (m_viewStack && m_viewStack->currentWidget() == m_nowPlayingPage);
     st.isInbox = m_viewingInbox;
     st.isAudiobooks = (m_viewStack && m_viewStack->currentWidget() == m_audiobooksPage);
     st.isRadio = (m_viewStack && m_viewStack->currentWidget() == m_radioPage);
@@ -4742,7 +4895,9 @@ void MainWindow::restoreBrowseTab(int index) {
         m_searchEdit->setText(st.searchText);
         m_searchEdit->blockSignals(false);
     }
-    if (st.isInbox) {
+    if (st.isNowPlaying) {
+        activateNowPlaying();
+    } else if (st.isInbox) {
         activateInbox();
     } else if (st.isAudiobooks) {
         activateAudiobooks();
