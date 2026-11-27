@@ -166,6 +166,20 @@ bool writeTrackTagsToFile(const Track& t) {
         props.erase("MUSICBRAINZ_ALBUMTYPE");
     }
 
+    // MusicBee-style multi-value Genre support: split on ';' and write true multi-value GENRE frames
+    TagLib::StringList genreList;
+    for (const QString& part : t.genre.split(';', Qt::SkipEmptyParts)) {
+        const QString clean = part.trimmed();
+        if (!clean.isEmpty()) {
+            genreList.append(TagLib::String(clean.toStdWString()));
+        }
+    }
+    if (genreList.isEmpty()) {
+        props.erase("GENRE");
+    } else {
+        props.replace("GENRE", genreList);
+    }
+
     ref.file()->setProperties(props);
     return ref.save();
 }
@@ -305,6 +319,8 @@ TagEditorDialog::TagEditorDialog(const QVector<Track>& tracks,
     // Genre
     const bool sameGenre = allSameValue(m_tracks, [](const Track& t) { return t.genre; });
     m_editGenre = new QLineEdit(sameGenre ? first.genre : QString(), this);
+    m_editGenre->setPlaceholderText("e.g. Rock; Classic Rock; 80s (separate with ;)");
+    m_editGenre->setToolTip("Separate multiple genres with semicolons (;) — saved as true multi-value GENRE tags");
     if (!sameGenre) m_editGenre->setPlaceholderText("<keep mixed>");
     addFieldRow("Genre", m_chkGenre, m_editGenre, sameGenre);
     connect(m_editGenre, &QLineEdit::textEdited, this, [this]() { m_chkGenre->setChecked(true); });

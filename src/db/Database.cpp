@@ -734,6 +734,29 @@ QStringList Database::distinctValuesForField(FilterField field) const {
         return out;
     }
 
+    if (field == FilterField::Genre) {
+        QSet<QString> seenLower;
+        sqlite3_stmt* stmt = nullptr;
+        if (sqlite3_prepare_v2(m_db, "SELECT DISTINCT genre FROM tracks WHERE is_inbox = 0 AND genre != ''", -1, &stmt, nullptr) == SQLITE_OK) {
+            while (sqlite3_step(stmt) == SQLITE_ROW) {
+                const QString raw = colText(stmt, 0);
+                for (const QString& part : raw.split(';', Qt::SkipEmptyParts)) {
+                    const QString clean = part.trimmed();
+                    const QString low = clean.toLower();
+                    if (!clean.isEmpty() && !seenLower.contains(low)) {
+                        seenLower.insert(low);
+                        out.append(clean);
+                    }
+                }
+            }
+            sqlite3_finalize(stmt);
+        }
+        std::sort(out.begin(), out.end(), [](const QString& a, const QString& b) {
+            return a.compare(b, Qt::CaseInsensitive) < 0;
+        });
+        return out;
+    }
+
     QString sql;
     switch (field) {
     case FilterField::Genre:
@@ -764,10 +787,12 @@ QStringList Database::distinctValuesForField(FilterField field) const {
         sql = "SELECT DISTINCT CAST(bitrate AS TEXT) FROM tracks WHERE is_inbox = 0 AND bitrate > 0 ORDER BY bitrate DESC";
         break;
     case FilterField::Rating:
-        return {"1", "2", "3", "4", "5"};
+        return {"0.5", "1", "1.5", "2", "2.5", "3", "3.5", "4", "4.5", "5"};
     case FilterField::PlayCount:
         sql = "SELECT DISTINCT CAST(play_count AS TEXT) FROM tracks WHERE is_inbox = 0 ORDER BY play_count DESC";
         break;
+    case FilterField::Bpm:
+        return {"70", "80", "90", "100", "110", "120", "130", "140", "160", "180"};
     case FilterField::DateAddedDaysAgo:
         return {"7", "14", "30", "90", "365"};
     case FilterField::IsCompilation:

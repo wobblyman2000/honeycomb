@@ -97,6 +97,30 @@ QString compileCondition(const RuleCondition& c, QVariantList& bindValues) {
         }
     }
 
+    // Multi-value semicolon-separated Genre matching (MusicBee style: "Rock; Classic Rock")
+    if (c.field == FilterField::Genre &&
+        (c.op == FilterOp::Is || c.op == FilterOp::IsNot || c.op == FilterOp::IsAnyOf || c.op == FilterOp::IsNotAnyOf)) {
+        const QString normExpr = "(';' || REPLACE(REPLACE(LOWER(genre), ' ;', ';'), '; ', ';') || ';')";
+        auto makeSingleTokenMatch = [&](const QString& val) {
+            bindValues.append(QString("%;%1;%").arg(escapeLike(val.trimmed().toLower())));
+            return normExpr + " LIKE ? ESCAPE '\\'";
+        };
+        if (c.op == FilterOp::Is) {
+            return makeSingleTokenMatch(c.value);
+        }
+        if (c.op == FilterOp::IsNot) {
+            return "(NOT " + makeSingleTokenMatch(c.value) + ")";
+        }
+        const QStringList items = c.value.split(';', Qt::SkipEmptyParts);
+        if (items.isEmpty()) return "1=1";
+        QStringList parts;
+        for (const QString& item : items) {
+            parts.append(makeSingleTokenMatch(item));
+        }
+        const QString joined = "(" + parts.join(" OR ") + ")";
+        return (c.op == FilterOp::IsNotAnyOf) ? ("(NOT " + joined + ")") : joined;
+    }
+
     // Text fields
     switch (c.op) {
     case FilterOp::Is:

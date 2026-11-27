@@ -137,6 +137,27 @@ Track scanFile(const QFileInfo& fi, const QString& artCacheDir, QHash<QString, Q
         }
     }
 
+    if (props.contains("GENRE") && !props["GENRE"].isEmpty()) {
+        QStringList genreParts;
+        QSet<QString> seenGenres;
+        for (const TagLib::String& gv : props["GENRE"]) {
+            const QString raw = QString::fromStdWString(gv.toWString());
+            QString normalized = raw;
+            normalized.replace("\\\\", ";");
+            for (const QString& part : normalized.split(';', Qt::SkipEmptyParts)) {
+                const QString clean = part.trimmed();
+                const QString low = clean.toLower();
+                if (!clean.isEmpty() && !seenGenres.contains(low)) {
+                    seenGenres.insert(low);
+                    genreParts.append(clean);
+                }
+            }
+        }
+        if (!genreParts.isEmpty()) {
+            t.genre = genreParts.join("; ");
+        }
+    }
+
     if (props.contains("DISCNUMBER")) {
         const QString discStr = QString::fromStdWString(props["DISCNUMBER"].front().toWString());
         const int slash = discStr.indexOf('/');
