@@ -2,20 +2,25 @@
 
 #include <QCompleter>
 #include <QDialogButtonBox>
+#include <QFileDialog>
 #include <QFormLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QPixmap>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QUuid>
 
 namespace honeycomb {
 
-RuleBuilderDialog::RuleBuilderDialog(const Collection& initial, const Database* db, QWidget* parent)
-    : QDialog(parent), m_base(initial), m_db(db) {
+RuleBuilderDialog::RuleBuilderDialog(const Collection& initial,
+                                     const Database* db,
+                                     QWidget* parent,
+                                     const QStringList& existingFolders)
+    : QDialog(parent), m_base(initial), m_db(db), m_iconPath(initial.iconPath) {
     setWindowTitle(initial.id.isEmpty() ? "New Collection / Smart Playlist" : "Edit Collection");
-    resize(780, 580);
+    resize(780, 620);
 
     auto* root = new QVBoxLayout(this);
 
@@ -29,6 +34,44 @@ RuleBuilderDialog::RuleBuilderDialog(const Collection& initial, const Database* 
     m_typeCombo->addItem("Smart Playlist", true);
     m_typeCombo->setCurrentIndex(initial.isSmartPlaylist ? 1 : 0);
     form->addRow("Type:", m_typeCombo);
+
+    m_folderCombo = new QComboBox(this);
+    m_folderCombo->setEditable(true);
+    m_folderCombo->addItem("");
+    for (const QString& f : existingFolders) {
+        if (!f.trimmed().isEmpty()) m_folderCombo->addItem(f.trimmed());
+    }
+    m_folderCombo->setCurrentText(initial.folder);
+    m_folderCombo->lineEdit()->setPlaceholderText("(Top Level — or pick / type a folder name, e.g. Decades)");
+    form->addRow("Folder:", m_folderCombo);
+
+    auto* thumbRow = new QHBoxLayout();
+    m_iconPreview = new QLabel(this);
+    m_iconPreview->setFixedSize(36, 36);
+    m_iconPreview->setAlignment(Qt::AlignCenter);
+    m_iconPreview->setStyleSheet("background: #1b1e28; border: 1px solid #2e3242; border-radius: 6px; color: #7a8194; font-size: 11px;");
+    auto* pickThumbBtn = new QPushButton("Choose Thumbnail...", this);
+    auto* clearThumbBtn = new QPushButton("Clear", this);
+    thumbRow->addWidget(m_iconPreview);
+    thumbRow->addWidget(pickThumbBtn);
+    thumbRow->addWidget(clearThumbBtn);
+    thumbRow->addStretch();
+    form->addRow("Thumbnail:", thumbRow);
+    updateIconPreview();
+
+    connect(pickThumbBtn, &QPushButton::clicked, this, [this]() {
+        const QString img = QFileDialog::getOpenFileName(
+            this, "Choose Collection Thumbnail", QString(),
+            "Images (*.png *.jpg *.jpeg *.webp *.bmp *.svg)");
+        if (!img.isEmpty()) {
+            m_iconPath = img;
+            updateIconPreview();
+        }
+    });
+    connect(clearThumbBtn, &QPushButton::clicked, this, [this]() {
+        m_iconPath.clear();
+        updateIconPreview();
+    });
 
     m_logicCombo = new QComboBox(this);
     m_logicCombo->addItem("Match ALL rules (AND)", static_cast<int>(RuleGroup::Logic::All));
@@ -310,12 +353,28 @@ void RuleBuilderDialog::populateValuesForRow(RuleRowWidget& row, FilterField fie
     row.valueCombo->setCompleter(comp);
 }
 
+void RuleBuilderDialog::updateIconPreview() {
+    if (!m_iconPreview) return;
+    if (!m_iconPath.isEmpty()) {
+        QPixmap pm(m_iconPath);
+        if (!pm.isNull()) {
+            m_iconPreview->setPixmap(pm.scaled(32, 32, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation));
+            m_iconPreview->setText("");
+            return;
+        }
+    }
+    m_iconPreview->setPixmap(QPixmap());
+    m_iconPreview->setText("None");
+}
+
 Collection RuleBuilderDialog::resultCollection() const {
     Collection c = m_base;
     if (c.id.isEmpty()) {
         c.id = "col_" + QUuid::createUuid().toString(QUuid::Id128);
     }
     c.name = m_nameEdit->text().trimmed().isEmpty() ? "Untitled Collection" : m_nameEdit->text().trimmed();
+    c.folder = m_folderCombo ? m_folderCombo->currentText().trimmed() : QString();
+    c.iconPath = m_iconPath;
     c.isSmartPlaylist = m_typeCombo->currentData().toBool();
     c.viewMode = static_cast<ViewMode>(m_viewModeCombo->currentData().toInt());
     c.sortOrder = static_cast<SortOrder>(m_sortCombo->currentData().toInt());

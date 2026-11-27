@@ -25,6 +25,9 @@ public:
     bool isAutoWatchEnabled() const { return m_autoWatchEnabled; }
     void watchFolders(const QStringList& folders);
 
+    void setNewFilesToInbox(bool enabled) { m_newFilesToInbox.store(enabled); }
+    bool newFilesToInbox() const { return m_newFilesToInbox.load(); }
+
 signals:
     void scanStarted();
     void scanProgress(int scannedCount, const QString& currentFile);
@@ -37,6 +40,7 @@ private:
     QString m_artCacheDir;
     std::atomic<bool> m_scanning{false};
     std::atomic<bool> m_cancel{false};
+    std::atomic<bool> m_newFilesToInbox{false};
 
     bool m_autoWatchEnabled = true;
     QStringList m_watchedFolders;

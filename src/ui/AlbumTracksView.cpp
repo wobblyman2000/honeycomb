@@ -131,6 +131,19 @@ AlbumTracksView::AlbumTracksView(ArtCache* artCache, QWidget* parent)
             emit findTrackRequested(t.title);
         }
     });
+
+    if (m_artCache) {
+        connect(m_artCache, &ArtCache::artworkLoaded, this, [this](const QString& hash, int sizePx) {
+            if (sizePx != 56) return;
+            for (int i = 0; i < m_albums.size() && i < m_albumList->count(); ++i) {
+                if (m_albums[i].artHash == hash) {
+                    if (auto* it = m_albumList->item(i)) {
+                        it->setIcon(QIcon(m_artCache->getArtwork(hash, 56)));
+                    }
+                }
+            }
+        });
+    }
 }
 
 void AlbumTracksView::setData(const QVector<Album>& albums, const QVector<Track>& allTracks) {
@@ -161,7 +174,7 @@ void AlbumTracksView::showTracksForAlbum(int albumRow) {
     if (albumRow < 0 || albumRow >= m_albums.size()) return;
     const Album& a = m_albums[albumRow];
 
-    m_headerArt->setPixmap(m_artCache->getArtwork(a.artHash, 110));
+    m_headerArt->setPixmap(m_artCache->getFullArtwork(a.artHash, 110));
     m_headerTitle->setText(a.album);
     const QString yearStr = a.year > 0 ? QString::number(a.year) : "";
     const QString discStr = a.discCount > 1 ? QString("  •  %1 discs").arg(a.discCount) : "";

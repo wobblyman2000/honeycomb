@@ -42,6 +42,10 @@ public:
     bool pitchCorrection() const { return m_pitchCorrection; }
     void setSkipSilence(bool enabled);
     bool skipSilence() const { return m_skipSilence; }
+    void setStereoBalance(double balance); // -1.0 (Left) to +1.0 (Right)
+    double stereoBalance() const { return m_stereoBalance; }
+    void setMonoDownmix(bool enabled);
+    bool monoDownmix() const { return m_monoDownmix; }
 
     struct AudioDevice {
         QString name;
@@ -83,6 +87,8 @@ private:
     double m_speed = 1.0;
     bool m_pitchCorrection = true;
     bool m_skipSilence = false;
+    double m_stereoBalance = 0.0;
+    bool m_monoDownmix = false;
 
     bool m_isCueTrack = false;
     double m_cueStartSec = 0.0;

@@ -3,6 +3,7 @@
 #include "core/Collection.h"
 #include "core/Track.h"
 
+#include <QMap>
 #include <QMutex>
 #include <QSet>
 #include <QString>
@@ -29,7 +30,7 @@ public:
     bool removeLibraryFolder(const QString& path);
 
     // Tracks
-    bool upsertTracks(const QVector<Track>& tracks);
+    bool upsertTracks(const QVector<Track>& tracks, bool newTracksToInbox = false);
     bool upsertTracksToInbox(const QVector<Track>& tracks);
     bool updateTracksTags(const QVector<Track>& tracks);
     int pruneMissingTracks(const QSet<QString>& seenPaths,
@@ -90,6 +91,7 @@ public:
     bool addTracksToPlaylist(const QString& playlistId, const QStringList& trackPaths);
     bool removeTrackFromPlaylist(const QString& playlistId, int position);
     bool movePlaylistTrack(const QString& playlistId, int fromPos, int toPos);
+    int deduplicatePlaylist(const QString& playlistId);
     QVector<Track> queryPlaylistTracks(const QString& playlistId, const QString& searchText = QString()) const;
 
     // Internet Radio & Podcasts
@@ -121,10 +123,12 @@ public:
     };
     bool addBookmark(const QString& trackPath, double positionSec, const QString& label);
     QVector<Bookmark> loadBookmarks(const QString& trackPath) const;
+    QVector<Bookmark> loadAllBookmarks() const;
     bool deleteBookmark(int64_t bookmarkId);
 
     void saveResumePosition(const QString& trackPath, double positionSec);
     double loadResumePosition(const QString& trackPath) const;
+    QMap<QString, double> loadAllResumePositions() const;
 
     // Cover Art
     bool setArtHashForPaths(const QStringList& paths, const QString& artHash);

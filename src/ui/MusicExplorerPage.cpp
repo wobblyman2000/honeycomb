@@ -210,8 +210,8 @@ void MusicExplorerPage::loadLocalLibrarySection(const QString& artist) {
         const QString yr = a.year > 0 ? QString(" (%1)").arg(a.year) : "";
         const QString tp = !a.albumType.isEmpty() ? QString(" [%1]").arg(a.albumType) : "";
         auto* item = new QListWidgetItem(QString("%1%2%3").arg(a.album, yr, tp));
-        if (m_artCache && !a.artHash.isEmpty()) {
-            item->setIcon(QIcon(m_artCache->getArtwork(a.artHash, 48)));
+        if (m_artCache) {
+            item->setIcon(QIcon(m_artCache->getFullArtwork(a.artHash, 48)));
         }
         m_localAlbumsList->addItem(item);
     }

@@ -200,6 +200,16 @@ void AudioEngine::setSkipSilence(bool enabled) {
     rebuildAudioFilters();
 }
 
+void AudioEngine::setStereoBalance(double balance) {
+    m_stereoBalance = qBound(-1.0, balance, 1.0);
+    rebuildAudioFilters();
+}
+
+void AudioEngine::setMonoDownmix(bool enabled) {
+    m_monoDownmix = enabled;
+    rebuildAudioFilters();
+}
+
 void AudioEngine::rebuildAudioFilters() {
     if (!m_mpv) return;
     QStringList lavfiParts;
@@ -215,6 +225,16 @@ void AudioEngine::rebuildAudioFilters() {
                                       .arg(qBound(-12.0, m_eqBandsDb[i], 12.0), 0, 'f', 1));
             }
         }
+    }
+    if (m_monoDownmix) {
+        lavfiParts.append("aformat=channel_layouts=mono");
+    } else if (qAbs(m_stereoBalance) > 0.01) {
+        // Attenuate opposite channel smoothly (-1.0 = full left, +1.0 = full right)
+        const double leftGain = m_stereoBalance > 0.0 ? (1.0 - m_stereoBalance) : 1.0;
+        const double rightGain = m_stereoBalance < 0.0 ? (1.0 + m_stereoBalance) : 1.0;
+        lavfiParts.append(QString("pan=stereo|c0=%1*c0|c1=%2*c1")
+                              .arg(leftGain, 0, 'f', 3)
+                              .arg(rightGain, 0, 'f', 3));
     }
     if (m_skipSilence) {
         lavfiParts.append("silenceremove=start_periods=1:start_silence=0.1:start_threshold=-50dB:stop_periods=-1:stop_duration=0.4:stop_threshold=-50dB");

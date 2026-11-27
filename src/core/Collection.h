@@ -35,6 +35,8 @@ enum class LimitOrder {
 struct Collection {
     QString id;
     QString name;
+    QString folder;   // Optional sidebar folder grouping (e.g. "Decades", "Soundtracks")
+    QString iconPath; // Optional custom thumbnail image path for the sidebar
     bool isSystem = false;
     bool isSmartPlaylist = false; // false = Collection, true = Smart Playlist
     RuleGroup rules;
@@ -55,6 +57,8 @@ struct Collection {
         QJsonObject obj;
         obj["id"] = id;
         obj["name"] = name;
+        obj["folder"] = folder;
+        obj["iconPath"] = iconPath;
         obj["isSystem"] = isSystem;
         obj["isSmartPlaylist"] = isSmartPlaylist;
         obj["rules"] = rules.toJson();
@@ -73,6 +77,8 @@ struct Collection {
         Collection c;
         c.id = obj["id"].toString();
         c.name = obj["name"].toString();
+        c.folder = obj["folder"].toString();
+        c.iconPath = obj["iconPath"].toString();
         c.isSystem = obj["isSystem"].toBool(false);
         c.isSmartPlaylist = obj["isSmartPlaylist"].toBool(false);
         c.rules = RuleGroup::fromJson(obj["rules"].toObject());

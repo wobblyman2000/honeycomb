@@ -1,4 +1,5 @@
 #include "TagEditorDialog.h"
+#include "TagInspectorDialog.h"
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -338,7 +339,7 @@ TagEditorDialog::TagEditorDialog(const QVector<Track>& tracks,
     const bool sameType = allSameValue(m_tracks, [](const Track& t) { return t.albumType; });
     m_comboAlbumType = new QComboBox(this);
     m_comboAlbumType->setEditable(true);
-    QStringList types = {"", "Studio", "Live", "EP", "Single", "Compilation", "Singles Chart", "Soundtrack", "Remix"};
+    QStringList types = {"", "Studio", "Live", "EP", "Single", "Compilation", "Singles Chart", "Soundtrack", "Remix", "Audiobook"};
     if (m_db) {
         for (const QString& t : m_db->distinctAlbumTypes()) {
             if (!types.contains(t, Qt::CaseInsensitive)) types.append(t);
@@ -360,10 +361,23 @@ TagEditorDialog::TagEditorDialog(const QVector<Track>& tracks,
     bodyRow->addLayout(grid, 1);
     root->addLayout(bodyRow);
 
+    auto* bottomRow = new QHBoxLayout();
+    auto* inspectorBtn = new QPushButton("Tag Inspector (Raw Frames)...", this);
+    inspectorBtn->setEnabled(!m_tracks.isEmpty() && !m_tracks.first().path.startsWith("cue://"));
+    inspectorBtn->setToolTip("View, add, edit, or delete every raw metadata tag frame in this audio file");
+    connect(inspectorBtn, &QPushButton::clicked, this, [this]() {
+        if (m_tracks.isEmpty()) return;
+        TagInspectorDialog dlg(m_tracks.first().path, this);
+        dlg.exec();
+    });
+
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, this);
     connect(buttons, &QDialogButtonBox::accepted, this, &TagEditorDialog::onSave);
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
-    root->addWidget(buttons);
+    bottomRow->addWidget(inspectorBtn);
+    bottomRow->addStretch();
+    bottomRow->addWidget(buttons);
+    root->addLayout(bottomRow);
 }
 
 void TagEditorDialog::onChooseCover() {

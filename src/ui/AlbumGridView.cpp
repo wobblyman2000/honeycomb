@@ -254,7 +254,7 @@ void AlbumGridView::contextMenuEvent(QContextMenuEvent* event) {
     QAction* rgAct = toolsMenu->addAction("Analyze Volume (ReplayGain)...");
 
     QMenu* typeMenu = menu.addMenu("Set Album Type");
-    QStringList presets = {"Studio", "Live", "EP", "Single", "Compilation", "Singles Chart", "Soundtrack", "Remix"};
+    QStringList presets = {"Studio", "Live", "EP", "Single", "Compilation", "Singles Chart", "Soundtrack", "Remix", "Audiobook"};
     for (const QString& custom : m_customAlbumTypes) {
         if (!presets.contains(custom, Qt::CaseInsensitive)) {
             presets.append(custom);

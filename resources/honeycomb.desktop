@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Honeycomb
+GenericName=Music Manager & Player
+Comment=Native Linux power-user music library manager and player
+Exec=honeycomb %U
+Icon=honeycomb
+Terminal=false
+Categories=AudioVideo;Audio;Player;Music;Qt;
+MimeType=audio/mpeg;audio/flac;audio/ogg;audio/opus;audio/mp4;audio/aac;audio/x-wav;audio/x-mpegurl;audio/x-scpls;application/xspf+xml;
+StartupWMClass=honeycomb
+Keywords=music;audio;player;library;flac;mp3;podcasts;radio;

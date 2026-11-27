@@ -407,10 +407,11 @@ void LibraryScanner::startScan(const QStringList& folders, bool toInbox) {
             }
         }
 
+        const bool sendNewToInbox = m_newFilesToInbox.load();
         auto flushBatch = [&](const QString& label) {
             if (batch.size() >= 100) {
                 if (toInbox) m_db->upsertTracksToInbox(batch);
-                else m_db->upsertTracks(batch);
+                else m_db->upsertTracks(batch, sendNewToInbox);
                 batch.clear();
                 QMetaObject::invokeMethod(this, [this, totalCount, label]() {
                     emit scanProgress(totalCount, label);
@@ -441,7 +442,7 @@ void LibraryScanner::startScan(const QStringList& folders, bool toInbox) {
 
         if (!batch.isEmpty()) {
             if (toInbox) m_db->upsertTracksToInbox(batch);
-            else m_db->upsertTracks(batch);
+            else m_db->upsertTracks(batch, sendNewToInbox);
         }
 
         if (!toInbox && !m_cancel.load()) {

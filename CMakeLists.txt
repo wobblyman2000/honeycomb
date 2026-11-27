@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(Honeycomb VERSION 1.3.0 LANGUAGES CXX)
+project(Honeycomb VERSION 1.5.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -65,6 +65,10 @@ add_executable(honeycomb
     src/ui/AutoDjDialog.cpp
     src/ui/TagEditorDialog.h
     src/ui/TagEditorDialog.cpp
+    src/ui/TagInspectorDialog.h
+    src/ui/TagInspectorDialog.cpp
+    src/ui/CdRipperDialog.h
+    src/ui/CdRipperDialog.cpp
     src/ui/AutoTagDialog.h
     src/ui/AutoTagDialog.cpp
     src/ui/AutoTagFilenameDialog.h
@@ -77,6 +81,12 @@ add_executable(honeycomb
     src/ui/ConvertDialog.cpp
     src/ui/EqualizerDialog.h
     src/ui/EqualizerDialog.cpp
+    src/ui/DspSleepDialog.h
+    src/ui/DspSleepDialog.cpp
+    src/ui/LibraryHealthDialog.h
+    src/ui/LibraryHealthDialog.cpp
+    src/ui/AudiobooksPage.h
+    src/ui/AudiobooksPage.cpp
     src/ui/CoverArtDialog.h
     src/ui/CoverArtDialog.cpp
     src/ui/RadioPodcastPages.h

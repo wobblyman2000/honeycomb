@@ -14,8 +14,10 @@
 #include "ui/AlbumGridView.h"
 #include "ui/AlbumTracksView.h"
 #include "ui/ArtCache.h"
+#include "ui/AudiobooksPage.h"
 #include "ui/AutoDjDialog.h"
 #include "ui/ColumnBrowser.h"
+#include "ui/DspSleepDialog.h"
 #include "ui/FolderTreePage.h"
 #include "ui/LyricsReader.h"
 #include "ui/MiniPlayerWindow.h"
@@ -29,6 +31,7 @@
 #include "ui/TrackTableView.h"
 #include "ui/WaveformWidget.h"
 
+#include <QCheckBox>
 #include <QCloseEvent>
 #include <QComboBox>
 #include <QDragEnterEvent>
@@ -118,13 +121,22 @@ private:
     void addBookmarkAtCurrentPos();
     void rebuildBookmarksMenu(QMenu* menu);
     void openScrobbleSettings();
-    void setSleepTimerMinutes(int minutes, bool afterTrack);
+    void openLibraryHealthDialog();
+    void openCdRipperDialog();
+    void openDspSleepDialog();
+    void activateAudiobooks();
+    void setScanNewToInbox(bool enabled);
+    void applySleepTimerConfig(const SleepTimerConfig& cfg);
+    void triggerSleepTimerExpiry();
+    void applyLayoutPreset(const QString& presetName);
+    void rebuildLayoutPresetsMenu(QMenu* menu);
 
     struct BrowseTabState {
         QString title = "All Music";
         QString collectionId;
         QString playlistId;
         bool isInbox = false;
+        bool isAudiobooks = false;
         bool isRadio = false;
         bool isPodcasts = false;
         bool isExplorer = false;
@@ -150,9 +162,21 @@ private:
     void onAddMusicFolder();
     void openLibraryFoldersDialog();
     void onNewCollection();
+    void onNewCollectionInFolder(const QString& folderName);
+    void onNewCollectionFolder();
+    void moveCollectionToFolder(const QString& colId, const QString& folderName);
+    void setCollectionThumbnail(const QString& colId);
+    void clearCollectionThumbnail(const QString& colId);
+    QStringList collectionFolders() const;
+    void saveCollectionFolders(const QStringList& folders);
+    bool isCollectionFolderCollapsed(const QString& folder) const;
+    void toggleCollectionFolderCollapsed(const QString& folder);
+    QIcon buildCollectionThumbnailIcon(const QString& iconPath) const;
+    QString cacheCollectionThumbnail(const QString& colId, const QString& srcImagePath);
     void onNewPlaylist(const QStringList& initialPaths = QStringList());
     void onImportM3U();
     void onExportM3U(const QString& playlistId);
+    void onExportPlaylistWithFiles(const QString& playlistId);
     void onEditCurrentCollection();
     void onDeleteCurrentCollection();
 
@@ -212,7 +236,14 @@ private:
     qint64 m_trackStartedEpoch = 0;
     bool m_scrobbledCurrent = false;
     QTimer* m_sleepTimer = nullptr;
+    QTimer* m_sleepFadeTimer = nullptr;
+    SleepTimerConfig m_sleepConfig;
+    int m_sleepTracksRemaining = 0;
+    int m_sleepFadeSavedVol = 80;
+    int m_sleepFadeStepsLeft = 0;
     bool m_sleepAfterTrack = false;
+    bool m_minimizeToTray = false;
+    bool m_forceQuit = false;
     MprisService* m_mpris = nullptr;
     QSystemTrayIcon* m_trayIcon = nullptr;
     QAction* m_trayNowPlayingAct = nullptr;
@@ -234,8 +265,12 @@ private:
     QPushButton* m_libraryBtn = nullptr;
     QMenu* m_libraryMenu = nullptr;
     QListWidget* m_sidebarList = nullptr;
+    QPoint m_sidebarDragStartPos;
+    QString m_sidebarDragColId;
     QLabel* m_scanStatusLabel = nullptr;
     QWidget* m_inboxBar = nullptr;
+    QCheckBox* m_inboxQuarantineCheck = nullptr;
+    bool m_scanNewToInbox = false;
 
     // Center Top Bar, Column Browser & Views
     QPushButton* m_backBtn = nullptr;
@@ -275,6 +310,7 @@ private:
     TrackTableView* m_trackTable = nullptr;
     RadioPage* m_radioPage = nullptr;
     PodcastPage* m_podcastPage = nullptr;
+    AudiobooksPage* m_audiobooksPage = nullptr;
     MusicExplorerPage* m_explorerPage = nullptr;
     StatsHistoryPage* m_statsPage = nullptr;
     FolderTreePage* m_folderPage = nullptr;

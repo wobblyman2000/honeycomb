@@ -357,7 +357,7 @@ bool Database::removeLibraryFolder(const QString& path) {
     return ok;
 }
 
-bool Database::upsertTracks(const QVector<Track>& tracks) {
+bool Database::upsertTracks(const QVector<Track>& tracks, bool newTracksToInbox) {
     if (tracks.isEmpty()) return true;
     QMutexLocker lock(&m_mutex);
 
@@ -366,8 +366,8 @@ bool Database::upsertTracks(const QVector<Track>& tracks) {
         INSERT INTO tracks (
             path, title, artist, album_artist, album, genre, year,
             track_number, disc_number, duration_ms, bitrate, sample_rate,
-            format, date_added, is_compilation, album_type, art_hash
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            format, date_added, is_compilation, album_type, art_hash, is_inbox
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(path) DO UPDATE SET
             title = excluded.title,
             artist = excluded.artist,
@@ -393,6 +393,7 @@ bool Database::upsertTracks(const QVector<Track>& tracks) {
     }
 
     const int64_t now = QDateTime::currentSecsSinceEpoch();
+    const int inboxFlag = newTracksToInbox ? 1 : 0;
     for (const auto& t : tracks) {
         sqlite3_reset(stmt);
         sqlite3_clear_bindings(stmt);
@@ -419,6 +420,7 @@ bool Database::upsertTracks(const QVector<Track>& tracks) {
         sqlite3_bind_int(stmt, 15, t.isCompilation ? 1 : 0);
         bindStr(16, t.albumType);
         bindStr(17, t.artHash);
+        sqlite3_bind_int(stmt, 18, inboxFlag);
 
         sqlite3_step(stmt);
     }
@@ -1207,6 +1209,56 @@ bool Database::movePlaylistTrack(const QString& playlistId, int fromPos, int toP
     return true;
 }
 
+int Database::deduplicatePlaylist(const QString& playlistId) {
+    QMutexLocker lock(&m_mutex);
+    const QByteArray idUtf8 = playlistId.toUtf8();
+
+    QStringList uniquePaths;
+    QSet<QString> seen;
+    int removed = 0;
+    sqlite3_stmt* sel = nullptr;
+    if (sqlite3_prepare_v2(m_db, "SELECT track_path FROM playlist_tracks WHERE playlist_id = ? ORDER BY position ASC", -1, &sel, nullptr) == SQLITE_OK) {
+        sqlite3_bind_text(sel, 1, idUtf8.constData(), idUtf8.size(), SQLITE_TRANSIENT);
+        while (sqlite3_step(sel) == SQLITE_ROW) {
+            const QString p = colText(sel, 0);
+            if (seen.contains(p)) {
+                ++removed;
+            } else {
+                seen.insert(p);
+                uniquePaths.append(p);
+            }
+        }
+        sqlite3_finalize(sel);
+    }
+
+    if (removed == 0) return 0;
+
+    sqlite3_exec(m_db, "BEGIN TRANSACTION;", nullptr, nullptr, nullptr);
+    sqlite3_stmt* del = nullptr;
+    if (sqlite3_prepare_v2(m_db, "DELETE FROM playlist_tracks WHERE playlist_id = ?", -1, &del, nullptr) == SQLITE_OK) {
+        sqlite3_bind_text(del, 1, idUtf8.constData(), idUtf8.size(), SQLITE_TRANSIENT);
+        sqlite3_step(del);
+        sqlite3_finalize(del);
+    }
+
+    sqlite3_stmt* ins = nullptr;
+    if (sqlite3_prepare_v2(m_db, "INSERT INTO playlist_tracks (playlist_id, position, track_path) VALUES (?, ?, ?)", -1, &ins, nullptr) == SQLITE_OK) {
+        for (int i = 0; i < uniquePaths.size(); ++i) {
+            sqlite3_reset(ins);
+            sqlite3_clear_bindings(ins);
+            const QByteArray pUtf8 = uniquePaths[i].toUtf8();
+            sqlite3_bind_text(ins, 1, idUtf8.constData(), idUtf8.size(), SQLITE_TRANSIENT);
+            sqlite3_bind_int(ins, 2, i);
+            sqlite3_bind_text(ins, 3, pUtf8.constData(), pUtf8.size(), SQLITE_TRANSIENT);
+            sqlite3_step(ins);
+        }
+        sqlite3_finalize(ins);
+    }
+
+    sqlite3_exec(m_db, "COMMIT;", nullptr, nullptr, nullptr);
+    return removed;
+}
+
 QVector<Track> Database::queryPlaylistTracks(const QString& playlistId, const QString& searchText) const {
     QMutexLocker lock(&m_mutex);
     QVector<Track> tracks;
@@ -1519,6 +1571,25 @@ QVector<Database::Bookmark> Database::loadBookmarks(const QString& trackPath) co
     return list;
 }
 
+QVector<Database::Bookmark> Database::loadAllBookmarks() const {
+    QMutexLocker lock(&m_mutex);
+    QVector<Bookmark> list;
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(m_db, "SELECT id, track_path, position_sec, label FROM bookmarks ORDER BY id DESC",
+                           -1, &stmt, nullptr) == SQLITE_OK) {
+        while (sqlite3_step(stmt) == SQLITE_ROW) {
+            Bookmark b;
+            b.id = sqlite3_column_int64(stmt, 0);
+            b.trackPath = colText(stmt, 1);
+            b.positionSec = sqlite3_column_double(stmt, 2);
+            b.label = colText(stmt, 3);
+            list.append(b);
+        }
+        sqlite3_finalize(stmt);
+    }
+    return list;
+}
+
 bool Database::deleteBookmark(int64_t bookmarkId) {
     QMutexLocker lock(&m_mutex);
     sqlite3_stmt* stmt = nullptr;
@@ -1566,6 +1637,20 @@ double Database::loadResumePosition(const QString& trackPath) const {
         sqlite3_finalize(stmt);
     }
     return pos;
+}
+
+QMap<QString, double> Database::loadAllResumePositions() const {
+    QMutexLocker lock(&m_mutex);
+    QMap<QString, double> out;
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(m_db, "SELECT track_path, position_sec FROM resume_positions WHERE position_sec > 2.0",
+                           -1, &stmt, nullptr) == SQLITE_OK) {
+        while (sqlite3_step(stmt) == SQLITE_ROW) {
+            out.insert(colText(stmt, 0), sqlite3_column_double(stmt, 1));
+        }
+        sqlite3_finalize(stmt);
+    }
+    return out;
 }
 
 QVector<Album> Database::queryFoldersAsAlbums(const RuleGroup& rules,

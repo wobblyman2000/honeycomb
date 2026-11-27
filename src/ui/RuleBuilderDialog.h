@@ -7,6 +7,7 @@
 #include <QComboBox>
 #include <QDialog>
 #include <QHash>
+#include <QLabel>
 #include <QLineEdit>
 #include <QSpinBox>
 #include <QStringList>
@@ -18,7 +19,10 @@ namespace honeycomb {
 class RuleBuilderDialog : public QDialog {
     Q_OBJECT
 public:
-    explicit RuleBuilderDialog(const Collection& initial, const Database* db = nullptr, QWidget* parent = nullptr);
+    explicit RuleBuilderDialog(const Collection& initial,
+                               const Database* db = nullptr,
+                               QWidget* parent = nullptr,
+                               const QStringList& existingFolders = QStringList());
 
     Collection resultCollection() const;
 
@@ -41,12 +45,16 @@ private:
     void addSubGroup(const RuleGroup& sub);
     void updateOperatorsForRow(RuleRowWidget& row, FilterOp preferredOp);
     void populateValuesForRow(RuleRowWidget& row, FilterField field, const QString& currentText);
+    void updateIconPreview();
 
     Collection m_base;
     const Database* m_db = nullptr;
     mutable QHash<int, QStringList> m_fieldValuesCache;
     QLineEdit* m_nameEdit = nullptr;
     QComboBox* m_typeCombo = nullptr;
+    QComboBox* m_folderCombo = nullptr;
+    QLabel* m_iconPreview = nullptr;
+    QString m_iconPath;
     QComboBox* m_logicCombo = nullptr;
     QComboBox* m_viewModeCombo = nullptr;
     QComboBox* m_sortCombo = nullptr;
