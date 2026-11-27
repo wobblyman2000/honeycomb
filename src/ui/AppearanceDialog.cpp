@@ -1,0 +1,173 @@
+#include "ui/AppearanceDialog.h"
+
+#include <QApplication>
+#include <QColorDialog>
+#include <QDialogButtonBox>
+#include <QFormLayout>
+#include <QGroupBox>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QVBoxLayout>
+
+namespace honeycomb {
+
+AppearanceDialog::AppearanceDialog(QWidget* parent)
+    : QDialog(parent), m_original(ThemeManager::loadPreferences()) {
+    setWindowTitle("UI & Font Preferences");
+    resize(480, 430);
+
+    auto* root = new QVBoxLayout(this);
+
+    // ── Theme & Accent ─────────────────────────────────────────────────────
+    auto* themeGroup = new QGroupBox("Theme & Colors", this);
+    auto* themeForm = new QFormLayout(themeGroup);
+
+    m_themeCombo = new QComboBox(this);
+    m_themeCombo->addItem("Honeycomb Dark", "honeycomb_dark");
+    m_themeCombo->addItem("OLED Black", "oled_black");
+    m_themeCombo->addItem("Midnight Blue", "midnight_blue");
+    m_themeCombo->addItem("Clean Light", "clean_light");
+    themeForm->addRow("Color Theme:", m_themeCombo);
+
+    m_accentBtn = new QPushButton("Choose Accent Color...", this);
+    themeForm->addRow("Accent Color:", m_accentBtn);
+    root->addWidget(themeGroup);
+
+    // ── Fonts & Typography ─────────────────────────────────────────────────
+    auto* fontGroup = new QGroupBox("Fonts & Sizing (Live Preview)", this);
+    auto* fontForm = new QFormLayout(fontGroup);
+
+    m_useSystemFontCheck = new QCheckBox("Use System Default Font", this);
+    fontForm->addRow("", m_useSystemFontCheck);
+
+    m_fontCombo = new QFontComboBox(this);
+    fontForm->addRow("Font Family:", m_fontCombo);
+
+    m_baseFontSpin = new QSpinBox(this);
+    m_baseFontSpin->setRange(7, 18);
+    m_baseFontSpin->setSuffix(" pt");
+    fontForm->addRow("Base UI Font Size:", m_baseFontSpin);
+
+    m_sidebarFontSpin = new QSpinBox(this);
+    m_sidebarFontSpin->setRange(7, 18);
+    m_sidebarFontSpin->setSuffix(" pt");
+    fontForm->addRow("Sidebar Font Size:", m_sidebarFontSpin);
+
+    m_tableFontSpin = new QSpinBox(this);
+    m_tableFontSpin->setRange(7, 18);
+    m_tableFontSpin->setSuffix(" pt");
+    fontForm->addRow("Track List Font Size:", m_tableFontSpin);
+
+    root->addWidget(fontGroup);
+
+    // ── Spacing & Density ──────────────────────────────────────────────────
+    auto* densGroup = new QGroupBox("Layout Density", this);
+    auto* densForm = new QFormLayout(densGroup);
+
+    m_densityCombo = new QComboBox(this);
+    m_densityCombo->addItem("Compact (24 px rows)", 24);
+    m_densityCombo->addItem("Comfortable (28 px rows)", 28);
+    m_densityCombo->addItem("Spacious (34 px rows)", 34);
+    densForm->addRow("Track List Row Height:", m_densityCombo);
+
+    m_compactButtonsCheck = new QCheckBox("Compact buttons & controls (prevents label clipping)", this);
+    densForm->addRow("", m_compactButtonsCheck);
+    root->addWidget(densGroup);
+
+    // ── Buttons ────────────────────────────────────────────────────────────
+    auto* bottomRow = new QHBoxLayout();
+    auto* resetBtn = new QPushButton("Reset Defaults", this);
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
+    bottomRow->addWidget(resetBtn);
+    bottomRow->addStretch();
+    bottomRow->addWidget(buttons);
+    root->addLayout(bottomRow);
+
+    loadIntoWidgets(m_original);
+
+    connect(m_accentBtn, &QPushButton::clicked, this, [this]() {
+        const QColor picked = QColorDialog::getColor(QColor(m_accentHex), this, "Choose Accent Color");
+        if (picked.isValid()) {
+            m_accentHex = picked.name();
+            m_accentBtn->setText("Accent: " + m_accentHex);
+            applyLive();
+        }
+    });
+    connect(m_themeCombo, &QComboBox::currentIndexChanged, this, [this]() { applyLive(); });
+    connect(m_useSystemFontCheck, &QCheckBox::toggled, this, [this](bool sys) {
+        m_fontCombo->setEnabled(!sys);
+        applyLive();
+    });
+    connect(m_fontCombo, &QFontComboBox::currentFontChanged, this, [this]() { applyLive(); });
+    connect(m_baseFontSpin, &QSpinBox::valueChanged, this, [this]() { applyLive(); });
+    connect(m_sidebarFontSpin, &QSpinBox::valueChanged, this, [this]() { applyLive(); });
+    connect(m_tableFontSpin, &QSpinBox::valueChanged, this, [this]() { applyLive(); });
+    connect(m_densityCombo, &QComboBox::currentIndexChanged, this, [this]() { applyLive(); });
+    connect(m_compactButtonsCheck, &QCheckBox::toggled, this, [this]() { applyLive(); });
+
+    connect(resetBtn, &QPushButton::clicked, this, [this]() {
+        UiPreferences def;
+        loadIntoWidgets(def);
+        applyLive();
+    });
+
+    connect(buttons, &QDialogButtonBox::accepted, this, [this]() {
+        const UiPreferences p = currentPreferences();
+        ThemeManager::savePreferences(p);
+        ThemeManager::applyPreferences(qApp, p);
+        emit preferencesApplied(p);
+        accept();
+    });
+
+    connect(buttons, &QDialogButtonBox::rejected, this, [this]() {
+        ThemeManager::applyPreferences(qApp, m_original);
+        emit preferencesApplied(m_original);
+        reject();
+    });
+}
+
+void AppearanceDialog::loadIntoWidgets(const UiPreferences& p) {
+    m_accentHex = p.accentHex.isEmpty() ? "#f5a623" : p.accentHex;
+    m_accentBtn->setText("Accent: " + m_accentHex);
+
+    const int themeIdx = m_themeCombo->findData(p.themeId);
+    m_themeCombo->setCurrentIndex(themeIdx >= 0 ? themeIdx : 0);
+
+    const bool useSys = p.fontFamily.trimmed().isEmpty();
+    m_useSystemFontCheck->setChecked(useSys);
+    m_fontCombo->setEnabled(!useSys);
+    if (!useSys) {
+        m_fontCombo->setCurrentFont(QFont(p.fontFamily));
+    }
+
+    m_baseFontSpin->setValue(p.baseFontSizePt);
+    m_sidebarFontSpin->setValue(p.sidebarFontSizePt);
+    m_tableFontSpin->setValue(p.tableFontSizePt);
+
+    int densIdx = m_densityCombo->findData(p.tableRowHeightPx);
+    if (densIdx < 0) densIdx = 1;
+    m_densityCombo->setCurrentIndex(densIdx);
+
+    m_compactButtonsCheck->setChecked(p.compactButtons);
+}
+
+UiPreferences AppearanceDialog::currentPreferences() const {
+    UiPreferences p;
+    p.themeId = m_themeCombo->currentData().toString();
+    p.accentHex = m_accentHex;
+    p.fontFamily = m_useSystemFontCheck->isChecked() ? QString() : m_fontCombo->currentFont().family();
+    p.baseFontSizePt = m_baseFontSpin->value();
+    p.sidebarFontSizePt = m_sidebarFontSpin->value();
+    p.tableFontSizePt = m_tableFontSpin->value();
+    p.tableRowHeightPx = m_densityCombo->currentData().toInt();
+    p.compactButtons = m_compactButtonsCheck->isChecked();
+    return p;
+}
+
+void AppearanceDialog::applyLive() {
+    const UiPreferences p = currentPreferences();
+    ThemeManager::applyPreferences(qApp, p);
+    emit preferencesApplied(p);
+}
+
+} // namespace honeycomb

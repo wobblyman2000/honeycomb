@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(Honeycomb VERSION 1.5.0 LANGUAGES CXX)
+project(Honeycomb VERSION 1.5.1 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -103,6 +103,8 @@ add_executable(honeycomb
     src/ui/DeviceSyncDialog.cpp
     src/ui/ThemeManager.h
     src/ui/ThemeManager.cpp
+    src/ui/AppearanceDialog.h
+    src/ui/AppearanceDialog.cpp
     src/ui/ShortcutsDialog.h
     src/ui/ShortcutsDialog.cpp
     src/ui/MainWindow.cpp

@@ -124,6 +124,8 @@ private:
     void openLibraryHealthDialog();
     void openCdRipperDialog();
     void openDspSleepDialog();
+    void openAppearanceDialog();
+    void applyUiDensity(int rowHeightPx);
     void activateAudiobooks();
     void setScanNewToInbox(bool enabled);
     void applySleepTimerConfig(const SleepTimerConfig& cfg);

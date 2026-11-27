@@ -1,5 +1,6 @@
 #include "MainWindow.h"
 #include "AppIcon.h"
+#include "AppearanceDialog.h"
 #include "AutoOrganizeDialog.h"
 #include "AutoTagDialog.h"
 #include "AutoTagFilenameDialog.h"
@@ -328,11 +329,11 @@ void MainWindow::setupUi() {
 
     // --- LEFT SIDEBAR ---
     m_leftPane = new QWidget(mainSplitter);
-    m_leftPane->setMinimumWidth(220);
-    m_leftPane->setMaximumWidth(300);
+    m_leftPane->setMinimumWidth(250);
+    m_leftPane->setMaximumWidth(460);
     auto* leftLayout = new QVBoxLayout(m_leftPane);
     leftLayout->setContentsMargins(10, 10, 8, 10);
-    leftLayout->setSpacing(8);
+    leftLayout->setSpacing(6);
 
     auto* brandLabel = new QLabel("HONEYCOMB", m_leftPane);
     brandLabel->setStyleSheet("font-size: 15px; font-weight: 800; letter-spacing: 2px; color: #f5a623;");
@@ -346,6 +347,7 @@ void MainWindow::setupUi() {
     leftLayout->addWidget(m_libraryBtn);
 
     m_sidebarList = new QListWidget(m_leftPane);
+    m_sidebarList->setObjectName("honeycombSidebar");
     m_sidebarList->setIconSize(QSize(24, 24));
     m_sidebarList->setContextMenuPolicy(Qt::CustomContextMenu);
     m_sidebarList->setAcceptDrops(true);
@@ -354,27 +356,34 @@ void MainWindow::setupUi() {
     leftLayout->addWidget(m_sidebarList, 1);
 
     auto* colBtnRow = new QHBoxLayout();
-    auto* newColBtn = new QPushButton("+ New Collection", m_leftPane);
+    colBtnRow->setSpacing(6);
+    auto* newColBtn = new QPushButton("+ Collection", m_leftPane);
     newColBtn->setToolTip("Create a new filtered Collection or Smart Playlist");
     m_newColBtn = newColBtn;
     auto* newColFolderBtn = new QPushButton("+ Folder", m_leftPane);
     newColFolderBtn->setToolTip("Create a folder to group related Collections / Filters");
-    newColFolderBtn->setFixedWidth(72);
     colBtnRow->addWidget(newColBtn, 1);
     colBtnRow->addWidget(newColFolderBtn);
     connect(newColFolderBtn, &QPushButton::clicked, this, &MainWindow::onNewCollectionFolder);
 
     auto* plBtnRow = new QHBoxLayout();
-    auto* newPlBtn = new QPushButton("+ New Playlist", m_leftPane);
-    auto* importM3uBtn = new QPushButton("Import M3U...", m_leftPane);
-    plBtnRow->addWidget(newPlBtn);
-    plBtnRow->addWidget(importM3uBtn);
+    plBtnRow->setSpacing(6);
+    auto* newPlBtn = new QPushButton("+ Playlist", m_leftPane);
+    newPlBtn->setToolTip("Create a new manual playlist");
+    auto* importM3uBtn = new QPushButton("Import...", m_leftPane);
+    importM3uBtn->setToolTip("Import M3U / M3U8 / PLS / XSPF playlist");
+    plBtnRow->addWidget(newPlBtn, 1);
+    plBtnRow->addWidget(importM3uBtn, 1);
+
     auto* folderBtnRow = new QHBoxLayout();
-    auto* addFolderBtn = new QPushButton("Library Folders...", m_leftPane);
+    folderBtnRow->setSpacing(6);
+    auto* addFolderBtn = new QPushButton("Folders...", m_leftPane);
+    addFolderBtn->setToolTip("Manage Library Folders");
     m_addFolderBtn = addFolderBtn;
-    auto* inboxScanBtn = new QPushButton("Scan to Inbox...", m_leftPane);
-    folderBtnRow->addWidget(addFolderBtn);
-    folderBtnRow->addWidget(inboxScanBtn);
+    auto* inboxScanBtn = new QPushButton("To Inbox...", m_leftPane);
+    inboxScanBtn->setToolTip("Scan a folder straight into Inbox quarantine");
+    folderBtnRow->addWidget(addFolderBtn, 1);
+    folderBtnRow->addWidget(inboxScanBtn, 1);
     auto* rescanBtn = new QPushButton("Rescan Library", m_leftPane);
     m_rescanBtn = rescanBtn;
     auto* autoWatchChk = new QCheckBox("Auto-watch folders", m_leftPane);
@@ -1097,30 +1106,9 @@ void MainWindow::setupUi() {
 
         panelsMenu->addSeparator();
 
-        QMenu* themeMenu = panelsMenu->addMenu("Theme & Accent Color");
-        auto* themeGrp = new QActionGroup(themeMenu);
-        const QString curTheme = ThemeManager::currentThemeId();
-        auto addThemeOpt = [&](const QString& label, const QString& id) {
-            QAction* act = themeMenu->addAction(label);
-            act->setCheckable(true);
-            act->setChecked(curTheme == id);
-            themeGrp->addAction(act);
-            connect(act, &QAction::triggered, this, [id]() {
-                ThemeManager::applyTheme(qApp, id, ThemeManager::currentAccentHex());
-            });
-        };
-        addThemeOpt("Honeycomb Dark", "honeycomb_dark");
-        addThemeOpt("OLED Black", "oled_black");
-        addThemeOpt("Midnight Blue", "midnight_blue");
-        addThemeOpt("Clean Light", "clean_light");
-        themeMenu->addSeparator();
-        QAction* accentAct = themeMenu->addAction("Choose Accent Color...");
-        connect(accentAct, &QAction::triggered, this, [this]() {
-            const QColor picked = QColorDialog::getColor(QColor(ThemeManager::currentAccentHex()), this, "Choose Accent Color");
-            if (picked.isValid()) {
-                ThemeManager::applyTheme(qApp, ThemeManager::currentThemeId(), picked.name());
-            }
-        });
+        QAction* appearAct = panelsMenu->addAction("UI & Font Preferences...");
+        connect(appearAct, &QAction::triggered, this, &MainWindow::openAppearanceDialog);
+        applyUiDensity(ThemeManager::loadPreferences().tableRowHeightPx);
 
         QAction* shortcutsAct = panelsMenu->addAction("Keyboard Shortcuts...");
         connect(shortcutsAct, &QAction::triggered, this, &MainWindow::openShortcutsDialog);
@@ -3992,6 +3980,30 @@ void MainWindow::openCdRipperDialog() {
         if (dlg.importToInbox()) {
             activateInbox();
         }
+    }
+}
+
+void MainWindow::openAppearanceDialog() {
+    AppearanceDialog dlg(this);
+    connect(&dlg, &AppearanceDialog::preferencesApplied, this, [this](const UiPreferences& p) {
+        applyUiDensity(p.tableRowHeightPx);
+    });
+    dlg.exec();
+}
+
+void MainWindow::applyUiDensity(int rowHeightPx) {
+    const int h = qBound(20, rowHeightPx, 44);
+    if (m_trackTable && m_trackTable->verticalHeader()) {
+        m_trackTable->verticalHeader()->setDefaultSectionSize(h);
+    }
+    if (m_folderPage && m_folderPage->trackTable() && m_folderPage->trackTable()->verticalHeader()) {
+        m_folderPage->trackTable()->verticalHeader()->setDefaultSectionSize(h);
+    }
+    if (m_drawerTable && m_drawerTable->verticalHeader()) {
+        m_drawerTable->verticalHeader()->setDefaultSectionSize(h);
+    }
+    if (m_drawerTable2 && m_drawerTable2->verticalHeader()) {
+        m_drawerTable2->verticalHeader()->setDefaultSectionSize(h);
     }
 }
 
