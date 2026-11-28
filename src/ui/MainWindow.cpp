@@ -3455,6 +3455,7 @@ void MainWindow::updateNowPlayingPanel(const Track& t) {
     if (m_transportRating) m_transportRating->setRating(t.rating);
     if (m_nowPlayingPage) m_nowPlayingPage->updateNowPlaying(t);
     if (m_waveform) m_waveform->setTrack(t.path, t.durationMs / 1000.0);
+    if (m_spectrum) m_spectrum->setTrack(t.path);
     if (m_detailsLabel) {
         const qint64 bytes = QFileInfo(t.path).size();
         const double mb = bytes / (1024.0 * 1024.0);
