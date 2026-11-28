@@ -147,6 +147,9 @@ private:
     void applyThumbBrowserOrientation(bool vertical);
     void applyDrawerArtSide(const QString& side);
     void applyAdaptivePanelTint(QWidget* panel, const QString& objectName, const QPixmap& art, const QString& defaultStyle);
+    void playMoreLikeThis(const Track& seed);
+    void jumpToPlayingTrack();
+    void saveQueueAsPlaylist();
     void applyUiDensity(int rowHeightPx);
     void activateNowPlaying();
     void activateAudiobooks();

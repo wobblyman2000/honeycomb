@@ -49,6 +49,7 @@ signals:
     void trackActivated(const QVector<honeycomb::Track>& queue, int startIndex);
     void trackPlayNextRequested(const honeycomb::Track& track);
     void trackQueueRequested(const honeycomb::Track& track);
+    void playMoreLikeThisRequested(const honeycomb::Track& track);
     void trackRatingChanged(int64_t trackId, int rating);
     void findArtistRequested(const QString& artist);
     void findTrackRequested(const QString& title);

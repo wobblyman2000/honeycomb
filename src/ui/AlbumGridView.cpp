@@ -57,6 +57,18 @@ QVariant AlbumGridModel::data(const QModelIndex& index, int role) const {
     case IsCompilationRole: return a.isCompilation;
     case AlbumTypeRole: return a.albumType;
     case Qt::DecorationRole: return m_artCache->getArtwork(a.artHash, m_artSize);
+    case Qt::ToolTipRole: {
+        const qint64 mins = a.totalDurationMs / 60000;
+        const qint64 secs = (a.totalDurationMs / 1000) % 60;
+        return QString("%1\n%2%3\n%4 track%5 • %6:%7")
+            .arg(a.album)
+            .arg(a.albumArtist)
+            .arg(a.year > 0 ? QString(" (%1)").arg(a.year) : QString())
+            .arg(a.trackCount)
+            .arg(a.trackCount == 1 ? "" : "s")
+            .arg(mins)
+            .arg(secs, 2, 10, QChar('0'));
+    }
     default: return {};
     }
 }
@@ -165,6 +177,19 @@ void AlbumGridDelegate::paint(QPainter* painter, const QStyleOptionViewItem& opt
         painter->drawText(tRect, Qt::AlignCenter, elidedBadge);
     }
 
+    if (hovered) {
+        const QRect playBtn(artRect.right() - 34, artRect.bottom() - 34, 28, 28);
+        painter->setPen(Qt::NoPen);
+        painter->setBrush(QColor(245, 166, 35, 232));
+        painter->drawEllipse(playBtn);
+        painter->setPen(QColor("#14151a"));
+        QFont pf = option.font;
+        pf.setBold(true);
+        pf.setPointSizeF(11.0);
+        painter->setFont(pf);
+        painter->drawText(playBtn.adjusted(2, 0, 0, 0), Qt::AlignCenter, "▶");
+    }
+
     // Title
     const QString title = index.data(AlbumGridModel::AlbumTitleRole).toString();
     const QString artist = index.data(AlbumGridModel::AlbumArtistRole).toString();
@@ -210,6 +235,16 @@ AlbumGridView::AlbumGridView(ArtCache* artCache, QWidget* parent)
 
     connect(this, &QListView::clicked, this, [this](const QModelIndex& idx) {
         if (const Album* a = m_model->albumAt(idx.row())) {
+            const QRect itemRect = visualRect(idx);
+            const QRect cardRect = itemRect.adjusted(4, 4, -4, -4);
+            const QRect artRect(cardRect.left() + (cardRect.width() - m_artSize) / 2,
+                                cardRect.top() + 6, m_artSize, m_artSize);
+            const QRect playBtn(artRect.right() - 36, artRect.bottom() - 36, 32, 32);
+            const QPoint vpPos = viewport()->mapFromGlobal(QCursor::pos());
+            if (playBtn.contains(vpPos)) {
+                emit albumActivated(*a);
+                return;
+            }
             emit albumClicked(*a);
         }
     });

@@ -1054,11 +1054,41 @@ void MainWindow::setupUi() {
     connect(m_autoDjBtn, &QPushButton::customContextMenuRequested, this, [this](const QPoint&) {
         openAutoDjSettings();
     });
+    auto* shuffleQBtn = new QPushButton("🔀", queueTab);
+    shuffleQBtn->setFixedWidth(26);
+    shuffleQBtn->setToolTip("Shuffle upcoming tracks in Queue");
+    connect(shuffleQBtn, &QPushButton::clicked, this, [this]() {
+        const int start = (m_queueIndex >= 0 && m_queueIndex < m_queue.size()) ? (m_queueIndex + 1) : 0;
+        if (m_queue.size() - start > 1) {
+            std::shuffle(m_queue.begin() + start, m_queue.end(), *QRandomGenerator::global());
+            refreshQueueWidget();
+        }
+    });
+
+    auto* saveQBtn = new QPushButton("💾", queueTab);
+    saveQBtn->setFixedWidth(26);
+    saveQBtn->setToolTip("Save current Queue as a Playlist...");
+    connect(saveQBtn, &QPushButton::clicked, this, &MainWindow::saveQueueAsPlaylist);
+
+    auto* trimQBtn = new QPushButton("🧹", queueTab);
+    trimQBtn->setFixedWidth(26);
+    trimQBtn->setToolTip("Remove already-played tracks above current track");
+    connect(trimQBtn, &QPushButton::clicked, this, [this]() {
+        if (m_queueIndex > 0 && m_queueIndex < m_queue.size()) {
+            m_queue.remove(0, m_queueIndex);
+            m_queueIndex = 0;
+            refreshQueueWidget();
+        }
+    });
+
     auto* clearQBtn = new QPushButton("Clear", queueTab);
     clearQBtn->setFlat(true);
-    qHeaderRow->addStretch();
     qHeaderRow->addWidget(m_autoDjBtn);
     qHeaderRow->addWidget(autoDjSettingsBtn);
+    qHeaderRow->addStretch();
+    qHeaderRow->addWidget(shuffleQBtn);
+    qHeaderRow->addWidget(saveQBtn);
+    qHeaderRow->addWidget(trimQBtn);
     qHeaderRow->addWidget(clearQBtn);
     queueTabLayout->addLayout(qHeaderRow);
 
@@ -2179,6 +2209,7 @@ void MainWindow::setupUi() {
     connect(m_trackTable, &TrackTableView::editTagsRequested, this, &MainWindow::openTagEditor);
     connect(m_trackTable, &TrackTableView::autoTagTracksRequested, this, &MainWindow::openAutoTagger);
     connect(m_trackTable, &TrackTableView::identifyTracksRequested, this, &MainWindow::openAcoustIdDialog);
+    connect(m_trackTable, &TrackTableView::playMoreLikeThisRequested, this, &MainWindow::playMoreLikeThis);
     connect(m_trackTable, &TrackTableView::autoTagFromFilenameRequested, this, &MainWindow::openAutoTagFromFilename);
     connect(m_trackTable, &TrackTableView::batchTagToolsRequested, this, &MainWindow::openBatchTagTools);
     connect(m_trackTable, &TrackTableView::setCustomTagRequested, this, &MainWindow::assignCustomTagToTracks);
@@ -4500,6 +4531,17 @@ void MainWindow::setupMenuBar() {
     connect(ctrlMenu->addAction("Next Track"), &QAction::triggered, this, &MainWindow::playNext);
     connect(ctrlMenu->addAction("Stop"), &QAction::triggered, this, &MainWindow::activeStop);
     ctrlMenu->addSeparator();
+    connect(ctrlMenu->addAction("✨ Play More Like This (Current Track)"), &QAction::triggered, this, [this]() {
+        if (m_queueIndex >= 0 && m_queueIndex < m_queue.size()) {
+            playMoreLikeThis(m_queue[m_queueIndex]);
+        }
+    });
+    connect(ctrlMenu->addAction("Jump to Playing Track\tCtrl+J"), &QAction::triggered, this, &MainWindow::jumpToPlayingTrack);
+    auto* jumpSc = new QShortcut(QKeySequence("Ctrl+J"), this);
+    jumpSc->setContext(Qt::WindowShortcut);
+    connect(jumpSc, &QShortcut::activated, this, &MainWindow::jumpToPlayingTrack);
+    connect(ctrlMenu->addAction("Save Queue as Playlist..."), &QAction::triggered, this, &MainWindow::saveQueueAsPlaylist);
+    ctrlMenu->addSeparator();
     connect(ctrlMenu->addAction("Auto-DJ Settings..."), &QAction::triggered, this, &MainWindow::openAutoDjSettings);
     connect(ctrlMenu->addAction("10-Band Equalizer..."), &QAction::triggered, this, &MainWindow::openEqualizer);
     connect(ctrlMenu->addAction("DSP Effects & Sleep Timer..."), &QAction::triggered, this, &MainWindow::openDspSleepDialog);
@@ -4693,6 +4735,121 @@ void MainWindow::applyDrawerArtSide(const QString& side) {
     } else {
         m_drawerOuterLayout->addWidget(m_drawerArt, 0, Qt::AlignTop);
         m_drawerOuterLayout->addWidget(m_drawerContentPane, 1);
+    }
+}
+
+void MainWindow::playMoreLikeThis(const Track& seed) {
+    const QVector<Track> all = m_db.queryTracks(RuleGroup{}, QString(), SortOrder::AlbumArtistYear);
+    if (all.isEmpty()) return;
+
+    QSet<QString> seedGenres;
+    for (const QString& g : seed.genre.split(';', Qt::SkipEmptyParts)) {
+        const QString t = g.trimmed().toLower();
+        if (!t.isEmpty()) seedGenres.insert(t);
+    }
+
+    struct ScoredTrack {
+        Track track;
+        double score = 0.0;
+    };
+    QVector<ScoredTrack> scored;
+    scored.reserve(all.size());
+
+    for (const Track& t : all) {
+        if (t.path == seed.path) continue;
+        if (t.rating > 0 && t.rating <= 2) continue; // skip 1-star tracks
+
+        double s = 0.0;
+        if (!seedGenres.isEmpty() && !t.genre.isEmpty()) {
+            for (const QString& g : t.genre.split(';', Qt::SkipEmptyParts)) {
+                if (seedGenres.contains(g.trimmed().toLower())) {
+                    s += 50.0;
+                    break;
+                }
+            }
+        }
+        if (seed.year > 0 && t.year > 0) {
+            const int diff = qAbs(seed.year - t.year);
+            if (diff <= 4) s += 25.0;
+            else if (diff <= 8) s += 16.0;
+            else if ((seed.year / 10) == (t.year / 10)) s += 10.0;
+        }
+        if (seed.bpm > 0 && t.bpm > 0) {
+            const int bDiff = qAbs(seed.bpm - t.bpm);
+            if (bDiff <= 8) s += 22.0;
+            else if (bDiff <= 15) s += 12.0;
+        }
+        if (!seed.mood.isEmpty() && !t.mood.isEmpty() &&
+            seed.mood.compare(t.mood, Qt::CaseInsensitive) == 0) {
+            s += 18.0;
+        }
+        if (t.rating >= 8) s += 10.0;
+        if (s > 0.0) {
+            // Slight randomness so repeated runs feel fresh
+            s += QRandomGenerator::global()->bounded(12);
+            scored.append({t, s});
+        }
+    }
+
+    std::sort(scored.begin(), scored.end(), [](const ScoredTrack& a, const ScoredTrack& b) {
+        return a.score > b.score;
+    });
+
+    QVector<Track> mix;
+    mix.append(seed);
+    QSet<QString> recentArtists;
+    recentArtists.insert(seed.artist.toLower());
+    for (const auto& sc : scored) {
+        if (mix.size() >= 25) break;
+        const QString aKey = sc.track.artist.toLower();
+        if (recentArtists.contains(aKey) && scored.size() > 35) continue;
+        mix.append(sc.track);
+        recentArtists.insert(aKey);
+        if (recentArtists.size() > 6) recentArtists.clear();
+    }
+
+    playQueue(mix, 0);
+    if (m_scanStatusLabel) {
+        m_scanStatusLabel->setText(QString("✨ Playing %1 tracks similar to \"%2\"").arg(mix.size()).arg(seed.title));
+    }
+}
+
+void MainWindow::jumpToPlayingTrack() {
+    if (m_queueIndex < 0 || m_queueIndex >= m_queue.size()) return;
+    const Track& cur = m_queue[m_queueIndex];
+
+    // Switch back to All Music collection if viewing a special page
+    if (!m_collections.isEmpty() && (m_viewingInbox || !m_activePlaylistId.isEmpty() || m_activeCollectionId.isEmpty())) {
+        activateCollection(m_collections.first().id);
+    }
+    if (m_searchEdit) {
+        m_searchEdit->setText(QString("artist:\"%1\" album:\"%2\"").arg(cur.artist, cur.album));
+    }
+    if (m_scanStatusLabel) {
+        m_scanStatusLabel->setText(QString("Jumped to: %1 — %2").arg(cur.artist, cur.title));
+    }
+}
+
+void MainWindow::saveQueueAsPlaylist() {
+    if (m_queue.isEmpty()) {
+        QMessageBox::information(this, "Save Queue", "The queue is currently empty.");
+        return;
+    }
+    bool ok = false;
+    const QString name = QInputDialog::getText(
+        this, "Save Queue as Playlist", "Playlist name:",
+        QLineEdit::Normal, QString("Queue %1").arg(QDateTime::currentDateTime().toString("yyyy-MM-dd HH:mm")), &ok).trimmed();
+    if (!ok || name.isEmpty()) return;
+
+    const QString plId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    if (!m_db.createPlaylist(plId, name)) return;
+    QStringList paths;
+    paths.reserve(m_queue.size());
+    for (const Track& t : m_queue) paths.append(t.path);
+    m_db.addTracksToPlaylist(plId, paths);
+    loadCollectionsSidebar();
+    if (m_scanStatusLabel) {
+        m_scanStatusLabel->setText(QString("Saved %1 tracks to playlist \"%2\"").arg(paths.size()).arg(name));
     }
 }
 

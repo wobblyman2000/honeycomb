@@ -1,4 +1,5 @@
 #include "TheaterWindow.h"
+#include "AlbumGridView.h"
 
 #include <QHBoxLayout>
 #include <QKeyEvent>
@@ -23,16 +24,22 @@ QPixmap makeBlurredBackdrop(const QPixmap& src) {
     return QPixmap::fromImage(small.scaled(640, 640, Qt::IgnoreAspectRatio, Qt::SmoothTransformation));
 }
 
-QPixmap roundCover(const QPixmap& src, int size) {
+QPixmap styleTheaterCover(const QPixmap& src, int size) {
     QPixmap out(size, size);
     out.fill(Qt::transparent);
     QPainter p(&out);
     p.setRenderHint(QPainter::Antialiasing);
     p.setRenderHint(QPainter::SmoothPixmapTransform);
-    QPainterPath path;
-    path.addRoundedRect(0, 0, size, size, 16, 16);
-    p.setClipPath(path);
-    p.drawPixmap(0, 0, size, size, src);
+    if (AlbumGridView::squareCovers()) {
+        p.drawPixmap(0, 0, size, size, src);
+        p.setPen(QPen(QColor(255, 255, 255, 36), 1));
+        p.drawRect(0, 0, size - 1, size - 1);
+    } else {
+        QPainterPath path;
+        path.addRoundedRect(0, 0, size, size, 16, 16);
+        p.setClipPath(path);
+        p.drawPixmap(0, 0, size, size, src);
+    }
     p.end();
     return out;
 }
@@ -46,7 +53,7 @@ TheaterWindow::TheaterWindow(ArtCache* artCache, QWidget* parent)
 
     auto* root = new QVBoxLayout(this);
     root->setContentsMargins(42, 28, 42, 28);
-    root->setSpacing(20);
+    root->setSpacing(16);
 
     // Top bar
     auto* topBar = new QHBoxLayout();
@@ -68,7 +75,7 @@ TheaterWindow::TheaterWindow(ArtCache* artCache, QWidget* parent)
     m_artLabel = new QLabel(this);
     m_artLabel->setFixedSize(400, 400);
     m_artLabel->setAlignment(Qt::AlignCenter);
-    m_artLabel->setPixmap(roundCover(m_artCache->getFullArtwork("", 400), 400));
+    m_artLabel->setPixmap(styleTheaterCover(m_artCache->getFullArtwork("", 400), 400));
 
     m_titleLabel = new QLabel("Not Playing", this);
     m_titleLabel->setStyleSheet("font-size: 26px; font-weight: 800; color: #ffffff;");
@@ -105,6 +112,11 @@ TheaterWindow::TheaterWindow(ArtCache* artCache, QWidget* parent)
     center->addWidget(m_lyricsList, 1);
 
     root->addLayout(center, 1);
+
+    // Real-time FFT Spectrum Analyzer strip
+    m_spectrum = new SpectrumWidget(this);
+    m_spectrum->setFixedHeight(52);
+    root->addWidget(m_spectrum);
 
     // Bottom transport bar
     auto* bottom = new QHBoxLayout();
@@ -143,8 +155,9 @@ TheaterWindow::TheaterWindow(ArtCache* artCache, QWidget* parent)
 
 void TheaterWindow::setTrack(const Track& track, const LyricsData& lyrics) {
     const QPixmap full = m_artCache->getFullArtwork(track.artHash, 400);
-    m_artLabel->setPixmap(roundCover(full, 400));
+    m_artLabel->setPixmap(styleTheaterCover(full, 400));
     m_blurredBg = track.artHash.isEmpty() ? QPixmap() : makeBlurredBackdrop(full);
+    if (m_spectrum) m_spectrum->setTrack(track.path);
 
     m_titleLabel->setText(track.title);
     m_artistLabel->setText(track.artist);
@@ -179,6 +192,7 @@ void TheaterWindow::setFanartBackdrop(const QPixmap& fanart) {
 
 void TheaterWindow::setPlaybackState(AudioEngine::State state) {
     m_playPauseBtn->setText(state == AudioEngine::State::Playing ? "⏸" : "▶");
+    if (m_spectrum) m_spectrum->setPlaying(state == AudioEngine::State::Playing);
 }
 
 void TheaterWindow::setPositionSeconds(double posSec, double durSec) {
@@ -189,6 +203,7 @@ void TheaterWindow::setPositionSeconds(double posSec, double durSec) {
         m_seekSlider->blockSignals(false);
     }
     m_timeLabel->setText(QString("%1 / %2").arg(formatSec(posSec), formatSec(durSec)));
+    if (m_spectrum) m_spectrum->setPositionSeconds(posSec);
     updateActiveLyric(static_cast<int64_t>(posSec * 1000.0));
 }
 

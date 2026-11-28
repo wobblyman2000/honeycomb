@@ -4,6 +4,7 @@
 #include "core/Track.h"
 #include "ui/ArtCache.h"
 #include "ui/LyricsReader.h"
+#include "ui/SpectrumWidget.h"
 
 #include <QLabel>
 #include <QListWidget>
@@ -47,6 +48,7 @@ private:
     QLabel* m_albumLabel = nullptr;
     QLabel* m_formatLabel = nullptr;
     QListWidget* m_lyricsList = nullptr;
+    SpectrumWidget* m_spectrum = nullptr;
 
     QPushButton* m_playPauseBtn = nullptr;
     QSlider* m_seekSlider = nullptr;

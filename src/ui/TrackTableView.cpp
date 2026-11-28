@@ -340,6 +340,7 @@ void TrackTableView::contextMenuEvent(QContextMenuEvent* event) {
     QAction* playAct = menu.addAction("Play Track");
     QAction* playNextAct = menu.addAction("Play Next");
     QAction* queueAct = menu.addAction("Add to Queue");
+    QAction* similarAct = menu.addAction("✨ Play More Like This");
     QMenu* plMenu = menu.addMenu("Add to Playlist");
     QVector<QPair<QAction*, QString>> plActions;
     for (const auto& pl : m_playlists) {
@@ -420,6 +421,8 @@ void TrackTableView::contextMenuEvent(QContextMenuEvent* event) {
         emit trackPlayNextRequested(t);
     } else if (chosen == queueAct) {
         emit trackQueueRequested(t);
+    } else if (chosen == similarAct) {
+        emit playMoreLikeThisRequested(t);
     } else if (chosen == newPlAct) {
         emit addToNewPlaylistRequested(selectedPaths);
     } else if (moveUpAct && chosen == moveUpAct) {
