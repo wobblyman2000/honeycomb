@@ -15,6 +15,11 @@ struct UiPreferences {
     int tableFontSizePt = 10;
     int tableRowHeightPx = 28; // 24 = Compact, 28 = Comfortable, 34 = Spacious
     bool compactButtons = false;
+    bool showMenuBar = true;
+    bool thumbBrowserVertical = true;
+    bool squareArtistPictures = true;
+    bool squareAlbumCovers = true;
+    QString drawerArtSide = "left"; // "left" or "right"
 };
 
 class ThemeManager {

@@ -19,8 +19,10 @@ public:
     // Extracts primary artist from multi-value or feat. strings ("A; B" -> "A")
     static QString primaryArtistName(const QString& raw);
 
-    // Renders a crisp circular portrait pixmap
+    // Renders a crisp portrait pixmap (square or circular depending on user preference)
     static QPixmap makeCircularPixmap(const QPixmap& src, int sizePx);
+    static void setSquareArtistPictures(bool square);
+    static bool squareArtistPictures();
 
     // Returns cached/local artist picture immediately if available, else null QPixmap
     QPixmap getArtistImage(const QString& artistName, const QString& hintTrackPath = QString());

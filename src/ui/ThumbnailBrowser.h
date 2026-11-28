@@ -20,6 +20,9 @@ public:
     explicit ThumbnailBrowser(ArtCache* artCache, QWidget* parent = nullptr);
 
     void setArtistImageCache(ArtistImageCache* cache);
+    void setVerticalMode(bool vertical);
+    bool isVerticalMode() const { return m_verticalMode; }
+    void refreshIcons();
     void setTracks(const QVector<Track>& tracks);
     void reloadCategories();
     void clearSelection();
@@ -53,9 +56,10 @@ private:
 
     QVector<Track> m_tracks;
     QVector<VirtualTagDef> m_virtualDefs;
-    QString m_selectedCategory = "decade";
+    QString m_selectedCategory = "albumArtist";
     QString m_selectedValue;
-    int m_thumbPx = 76;
+    int m_thumbPx = 64;
+    bool m_verticalMode = true;
 };
 
 } // namespace honeycomb

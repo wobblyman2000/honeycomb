@@ -32,6 +32,7 @@
 #include "ui/StarRatingWidget.h"
 #include "ui/StatsHistoryPage.h"
 #include "ui/TheaterWindow.h"
+#include "ui/ThemeManager.h"
 #include "ui/ThumbnailBrowser.h"
 #include "ui/TrackTableView.h"
 #include "ui/WaveformWidget.h"
@@ -41,6 +42,7 @@
 #include <QComboBox>
 #include <QDragEnterEvent>
 #include <QDropEvent>
+#include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
@@ -55,6 +57,7 @@
 #include <QTabBar>
 #include <QTabWidget>
 #include <QTableWidget>
+#include <QVBoxLayout>
 #include <QVector>
 
 namespace honeycomb {
@@ -139,6 +142,10 @@ private:
     void openHighlightRulesDialog();
     void toggleCompactPlayer();
     void embedExtraPictureForCurrentTrack();
+    void setupMenuBar();
+    void applyUiPreferences(const UiPreferences& prefs);
+    void applyThumbBrowserOrientation(bool vertical);
+    void applyDrawerArtSide(const QString& side);
     void applyUiDensity(int rowHeightPx);
     void activateNowPlaying();
     void activateAudiobooks();
@@ -315,6 +322,7 @@ private:
     QAction* m_actStatusBar = nullptr;
     QAction* m_actAlphaBar = nullptr;
     QAction* m_actNotify = nullptr;
+    QAction* m_actShowMenuBar = nullptr;
     bool m_notifyTrackChange = true;
     QTimer* m_artRotateTimer = nullptr;
     QVector<EmbeddedArtImage> m_embeddedArts;
@@ -326,6 +334,8 @@ private:
     QVector<QPushButton*> m_alphaButtons;
 
     QSplitter* m_mainSplitter = nullptr;
+    QVBoxLayout* m_thumbTopSlot = nullptr;
+    QSplitter* m_thumbCenterSplitter = nullptr;
     ThumbnailBrowser* m_thumbBrowser = nullptr;
     ColumnBrowser* m_colBrowser = nullptr;
     QStackedWidget* m_viewStack = nullptr;
@@ -346,6 +356,8 @@ private:
 
     // Album Grid Inline Track Drawer
     QWidget* m_albumDrawer = nullptr;
+    QHBoxLayout* m_drawerOuterLayout = nullptr;
+    QWidget* m_drawerContentPane = nullptr;
     QLabel* m_drawerArt = nullptr;
     QLabel* m_drawerTitle = nullptr;
     QLabel* m_drawerSub = nullptr;

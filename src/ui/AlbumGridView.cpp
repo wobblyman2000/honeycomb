@@ -61,6 +61,18 @@ QVariant AlbumGridModel::data(const QModelIndex& index, int role) const {
     }
 }
 
+namespace {
+bool g_squareAlbumCovers = true;
+}
+
+void AlbumGridView::setSquareCovers(bool square) {
+    g_squareAlbumCovers = square;
+}
+
+bool AlbumGridView::squareCovers() {
+    return g_squareAlbumCovers;
+}
+
 AlbumGridDelegate::AlbumGridDelegate(ArtCache* artCache, int* artSizePtr, QObject* parent)
     : QStyledItemDelegate(parent), m_artCache(artCache), m_artSizePtr(artSizePtr) {}
 
@@ -79,15 +91,18 @@ void AlbumGridDelegate::paint(QPainter* painter, const QStyleOptionViewItem& opt
 
     const bool hovered = option.state & QStyle::State_MouseOver;
     const bool selected = option.state & QStyle::State_Selected;
+    const bool sq = g_squareAlbumCovers;
 
     if (selected) {
         painter->setBrush(QColor("#2c2920"));
         painter->setPen(QPen(QColor("#f5a623"), 1.5));
-        painter->drawRoundedRect(cardRect, 10, 10);
+        if (sq) painter->drawRect(cardRect);
+        else painter->drawRoundedRect(cardRect, 10, 10);
     } else if (hovered) {
         painter->setBrush(QColor("#1e2028"));
         painter->setPen(QPen(QColor("#343746"), 1.0));
-        painter->drawRoundedRect(cardRect, 10, 10);
+        if (sq) painter->drawRect(cardRect);
+        else painter->drawRoundedRect(cardRect, 10, 10);
     }
 
     const QRect artRect(cardRect.left() + (cardRect.width() - artSize) / 2,
@@ -98,17 +113,24 @@ void AlbumGridDelegate::paint(QPainter* painter, const QStyleOptionViewItem& opt
     const QString artHash = index.data(AlbumGridModel::ArtHashRole).toString();
     const QPixmap pm = m_artCache->getArtwork(artHash, artSize);
 
-    QPainterPath clipPath;
-    clipPath.addRoundedRect(artRect, 8, 8);
-    painter->save();
-    painter->setClipPath(clipPath);
-    painter->drawPixmap(artRect, pm);
-    painter->restore();
+    if (sq) {
+        painter->drawPixmap(artRect, pm);
+        painter->setPen(QPen(QColor(255, 255, 255, 28), 1));
+        painter->setBrush(Qt::NoBrush);
+        painter->drawRect(artRect);
+    } else {
+        QPainterPath clipPath;
+        clipPath.addRoundedRect(artRect, 8, 8);
+        painter->save();
+        painter->setClipPath(clipPath);
+        painter->drawPixmap(artRect, pm);
+        painter->restore();
 
-    // Subtle border around artwork
-    painter->setPen(QPen(QColor(255, 255, 255, 22), 1));
-    painter->setBrush(Qt::NoBrush);
-    painter->drawRoundedRect(artRect, 8, 8);
+        // Subtle border around artwork
+        painter->setPen(QPen(QColor(255, 255, 255, 22), 1));
+        painter->setBrush(Qt::NoBrush);
+        painter->drawRoundedRect(artRect, 8, 8);
+    }
 
     const int discCount = index.data(AlbumGridModel::DiscCountRole).toInt();
     if (discCount > 1) {

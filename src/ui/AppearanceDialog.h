@@ -37,6 +37,11 @@ private:
     QSpinBox* m_tableFontSpin = nullptr;
     QComboBox* m_densityCombo = nullptr;
     QCheckBox* m_compactButtonsCheck = nullptr;
+    QCheckBox* m_showMenuBarCheck = nullptr;
+    QComboBox* m_thumbOrientCombo = nullptr;
+    QComboBox* m_artistShapeCombo = nullptr;
+    QCheckBox* m_squareCoversCheck = nullptr;
+    QComboBox* m_drawerArtSideCombo = nullptr;
 };
 
 } // namespace honeycomb

@@ -25,6 +25,11 @@ UiPreferences ThemeManager::loadPreferences() {
     p.tableFontSizePt = qBound(7, s.value("ui/tableFontSizePt", 10).toInt(), 18);
     p.tableRowHeightPx = qBound(20, s.value("ui/tableRowHeightPx", 28).toInt(), 44);
     p.compactButtons = s.value("ui/compactButtons", false).toBool();
+    p.showMenuBar = s.value("ui/showMenuBar", true).toBool();
+    p.thumbBrowserVertical = s.value("ui/thumbBrowserVertical", true).toBool();
+    p.squareArtistPictures = s.value("ui/squareArtistPictures", true).toBool();
+    p.squareAlbumCovers = s.value("ui/squareAlbumCovers", true).toBool();
+    p.drawerArtSide = s.value("ui/drawerArtSide", "left").toString();
     return p;
 }
 
@@ -38,6 +43,11 @@ void ThemeManager::savePreferences(const UiPreferences& p) {
     s.setValue("ui/tableFontSizePt", p.tableFontSizePt);
     s.setValue("ui/tableRowHeightPx", p.tableRowHeightPx);
     s.setValue("ui/compactButtons", p.compactButtons);
+    s.setValue("ui/showMenuBar", p.showMenuBar);
+    s.setValue("ui/thumbBrowserVertical", p.thumbBrowserVertical);
+    s.setValue("ui/squareArtistPictures", p.squareArtistPictures);
+    s.setValue("ui/squareAlbumCovers", p.squareAlbumCovers);
+    s.setValue("ui/drawerArtSide", p.drawerArtSide);
 }
 
 void ThemeManager::applySavedTheme(QApplication* app) {

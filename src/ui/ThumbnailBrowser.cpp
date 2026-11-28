@@ -39,56 +39,50 @@ ThumbnailBrowser::ThumbnailBrowser(ArtCache* artCache, QWidget* parent)
     setObjectName("thumbBrowser");
 
     auto* root = new QVBoxLayout(this);
-    root->setContentsMargins(8, 6, 8, 6);
+    root->setContentsMargins(6, 6, 6, 6);
     root->setSpacing(6);
 
     auto* bar = new QHBoxLayout();
-    bar->setSpacing(8);
-    auto* lbl = new QLabel("Thumbnail Browser:", this);
-    lbl->setStyleSheet("font-size: 11px; font-weight: 700; color: #f5a623;");
-
+    bar->setSpacing(4);
     m_categoryCombo = new QComboBox(this);
     m_sizeCombo = new QComboBox(this);
-    m_sizeCombo->addItem("Small", 64);
-    m_sizeCombo->addItem("Medium", 84);
-    m_sizeCombo->addItem("Large", 112);
+    m_sizeCombo->addItem("S", 48);
+    m_sizeCombo->addItem("M", 64);
+    m_sizeCombo->addItem("L", 96);
+    m_sizeCombo->setToolTip("Thumbnail Size");
 
-    auto* manageTagsBtn = new QPushButton("Custom / Virtual Tags...", this);
-    m_clearBtn = new QPushButton("Clear", this);
+    auto* manageTagsBtn = new QPushButton("Tags...", this);
+    manageTagsBtn->setToolTip("Manage Custom & Virtual Tags");
+    m_clearBtn = new QPushButton("×", this);
+    m_clearBtn->setFixedWidth(24);
+    m_clearBtn->setToolTip("Clear Thumbnail Browser Filter");
     m_clearBtn->setEnabled(false);
 
-    bar->addWidget(lbl);
-    bar->addWidget(m_categoryCombo);
-    bar->addSpacing(8);
-    bar->addWidget(new QLabel("Size:", this));
+    bar->addWidget(m_categoryCombo, 1);
     bar->addWidget(m_sizeCombo);
-    bar->addStretch();
     bar->addWidget(manageTagsBtn);
     bar->addWidget(m_clearBtn);
     root->addLayout(bar);
 
     m_tileList = new QListWidget(this);
-    m_tileList->setViewMode(QListWidget::IconMode);
-    m_tileList->setFlow(QListView::LeftToRight);
-    m_tileList->setWrapping(false);
     m_tileList->setMovement(QListView::Static);
     m_tileList->setResizeMode(QListView::Adjust);
     m_tileList->setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
-    m_tileList->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    m_tileList->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    m_tileList->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
     m_tileList->setSelectionMode(QAbstractItemView::SingleSelection);
     m_tileList->setWordWrap(true);
-    m_tileList->setSpacing(6);
+    m_tileList->setSpacing(4);
     m_tileList->setStyleSheet("QListWidget { background: transparent; border: none; }");
     m_tileList->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(m_tileList, &QWidget::customContextMenuRequested, this, &ThumbnailBrowser::showTileContextMenu);
-    root->addWidget(m_tileList);
+    root->addWidget(m_tileList, 1);
 
     QSettings s("Honeycomb", "Honeycomb");
-    m_selectedCategory = s.value("ui/thumbBrowser/category", "decade").toString();
-    m_thumbPx = s.value("ui/thumbBrowser/size", 84).toInt();
+    m_selectedCategory = s.value("ui/thumbBrowser/category", "albumArtist").toString();
+    m_thumbPx = s.value("ui/thumbBrowser/size", 48).toInt();
+    m_verticalMode = s.value("ui/thumbBrowserVertical", true).toBool();
     const int sizeIdx = m_sizeCombo->findData(m_thumbPx);
-    m_sizeCombo->setCurrentIndex(sizeIdx >= 0 ? sizeIdx : 1);
+    m_sizeCombo->setCurrentIndex(sizeIdx >= 0 ? sizeIdx : 0);
 
     reloadCategories();
     applyTileSize();
@@ -127,6 +121,17 @@ ThumbnailBrowser::ThumbnailBrowser(ArtCache* artCache, QWidget* parent)
     });
 }
 
+void ThumbnailBrowser::setVerticalMode(bool vertical) {
+    if (m_verticalMode == vertical) return;
+    m_verticalMode = vertical;
+    applyTileSize();
+    rebuildTiles();
+}
+
+void ThumbnailBrowser::refreshIcons() {
+    rebuildTiles();
+}
+
 void ThumbnailBrowser::setArtistImageCache(ArtistImageCache* cache) {
     m_artistImageCache = cache;
     if (!m_artistImageCache) return;
@@ -146,10 +151,10 @@ void ThumbnailBrowser::reloadCategories() {
 
     m_categoryCombo->blockSignals(true);
     m_categoryCombo->clear();
-    m_categoryCombo->addItem("Decade", "decade");
-    m_categoryCombo->addItem("Genre", "genre");
     m_categoryCombo->addItem("Album Artist", "albumArtist");
     m_categoryCombo->addItem("Artist", "artist");
+    m_categoryCombo->addItem("Decade", "decade");
+    m_categoryCombo->addItem("Genre", "genre");
     m_categoryCombo->addItem("Year", "year");
     m_categoryCombo->addItem("Album Type", "albumType");
     m_categoryCombo->addItem("Format", "format");
@@ -172,8 +177,31 @@ void ThumbnailBrowser::reloadCategories() {
 
 void ThumbnailBrowser::applyTileSize() {
     m_tileList->setIconSize(QSize(m_thumbPx, m_thumbPx));
-    m_tileList->setGridSize(QSize(m_thumbPx + 26, m_thumbPx + 42));
-    m_tileList->setFixedHeight(m_thumbPx + 62);
+    if (m_verticalMode) {
+        m_tileList->setViewMode(QListWidget::ListMode);
+        m_tileList->setFlow(QListView::TopToBottom);
+        m_tileList->setWrapping(false);
+        m_tileList->setGridSize(QSize());
+        m_tileList->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+        m_tileList->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        m_tileList->setMinimumHeight(0);
+        m_tileList->setMaximumHeight(QWIDGETSIZE_MAX);
+        setMinimumHeight(0);
+        setMaximumHeight(QWIDGETSIZE_MAX);
+        setMinimumWidth(180);
+        setMaximumWidth(QWIDGETSIZE_MAX);
+    } else {
+        m_tileList->setViewMode(QListWidget::IconMode);
+        m_tileList->setFlow(QListView::LeftToRight);
+        m_tileList->setWrapping(false);
+        m_tileList->setGridSize(QSize(m_thumbPx + 26, m_thumbPx + 42));
+        m_tileList->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        m_tileList->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+        m_tileList->setFixedHeight(m_thumbPx + 62);
+        setMinimumWidth(0);
+        setMaximumWidth(QWIDGETSIZE_MAX);
+        setFixedHeight(m_thumbPx + 104);
+    }
 }
 
 void ThumbnailBrowser::setTracks(const QVector<Track>& tracks) {

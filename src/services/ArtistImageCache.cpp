@@ -35,6 +35,18 @@ QString ArtistImageCache::primaryArtistName(const QString& raw) {
     return s.trimmed();
 }
 
+namespace {
+bool g_squareArtistPics = true;
+}
+
+void ArtistImageCache::setSquareArtistPictures(bool square) {
+    g_squareArtistPics = square;
+}
+
+bool ArtistImageCache::squareArtistPictures() {
+    return g_squareArtistPics;
+}
+
 QPixmap ArtistImageCache::makeCircularPixmap(const QPixmap& src, int sizePx) {
     if (src.isNull() || sizePx <= 0) return {};
     QPixmap scaled = src.scaled(sizePx, sizePx, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
@@ -47,13 +59,19 @@ QPixmap ArtistImageCache::makeCircularPixmap(const QPixmap& src, int sizePx) {
     QPainter p(&out);
     p.setRenderHint(QPainter::Antialiasing, true);
     p.setRenderHint(QPainter::SmoothPixmapTransform, true);
-    QPainterPath path;
-    path.addEllipse(1, 1, sizePx - 2, sizePx - 2);
-    p.setClipPath(path);
-    p.drawPixmap(0, 0, cropped);
-    p.setClipping(false);
-    p.setPen(QPen(QColor("#3a3f54"), 1.5));
-    p.drawEllipse(1, 1, sizePx - 2, sizePx - 2);
+    if (g_squareArtistPics) {
+        p.drawPixmap(0, 0, cropped);
+        p.setPen(QPen(QColor(255, 255, 255, 28), 1));
+        p.drawRect(0, 0, sizePx - 1, sizePx - 1);
+    } else {
+        QPainterPath path;
+        path.addEllipse(1, 1, sizePx - 2, sizePx - 2);
+        p.setClipPath(path);
+        p.drawPixmap(0, 0, cropped);
+        p.setClipping(false);
+        p.setPen(QPen(QColor("#3a3f54"), 1.5));
+        p.drawEllipse(1, 1, sizePx - 2, sizePx - 2);
+    }
     return out;
 }
 

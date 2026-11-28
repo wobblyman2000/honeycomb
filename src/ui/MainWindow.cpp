@@ -55,6 +55,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMenu>
+#include <QMenuBar>
 #include <QMessageBox>
 #include <QRandomGenerator>
 #include <QScrollArea>
@@ -167,6 +168,8 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     });
 
     setupUi();
+    setupMenuBar();
+    applyUiPreferences(ThemeManager::loadPreferences());
     setupShortcuts();
     setupTrayAndMpris(cacheDir);
     loadCollectionsSidebar();
@@ -692,20 +695,29 @@ void MainWindow::setupUi() {
         promotePathsWithOptionalOrganize(paths);
     });
 
-    // Thumbnail Browser (visual tile filter by Decade, Genre, Artist, Custom/Virtual Tags)
+    // Thumbnail Browser (visual tile filter — Vertical left panel or Horizontal top strip)
+    m_thumbTopSlot = new QVBoxLayout();
+    m_thumbTopSlot->setContentsMargins(0, 0, 0, 0);
+    m_thumbTopSlot->setSpacing(0);
+    centerLayout->addLayout(m_thumbTopSlot);
+
     m_thumbBrowser = new ThumbnailBrowser(m_artCache, centerPane);
     m_thumbBrowser->setArtistImageCache(m_artistImageCache);
     m_thumbBrowser->setVisible(false);
-    centerLayout->addWidget(m_thumbBrowser);
 
     // Column Browser (collapsible per collection)
     m_colBrowser = new ColumnBrowser(centerPane);
     m_colBrowser->setVisible(false);
     centerLayout->addWidget(m_colBrowser);
 
+    // Horizontal splitter so Vertical Thumbnail Browser sits on the left of the Main View (MusicBee style)
+    m_thumbCenterSplitter = new QSplitter(Qt::Horizontal, centerPane);
+    centerLayout->addWidget(m_thumbCenterSplitter, 1);
+
     // Center splitter for Main View + Inline Album Track Drawer
-    auto* centerSplitter = new QSplitter(Qt::Vertical, centerPane);
-    centerLayout->addWidget(centerSplitter, 1);
+    auto* centerSplitter = new QSplitter(Qt::Vertical, m_thumbCenterSplitter);
+    m_thumbCenterSplitter->addWidget(centerSplitter);
+    m_thumbCenterSplitter->setStretchFactor(0, 1);
 
     m_viewStack = new QStackedWidget(centerSplitter);
     m_albumGrid = new AlbumGridView(m_artCache, m_viewStack);
@@ -887,28 +899,30 @@ void MainWindow::setupUi() {
     m_albumDrawer->setMinimumHeight(220);
     m_albumDrawer->setStyleSheet("QWidget#albumDrawer { background: #181a22; border-top: 2px solid #f5a623; }");
     m_albumDrawer->setObjectName("albumDrawer");
-    auto* drawerOuter = new QHBoxLayout(m_albumDrawer);
-    drawerOuter->setContentsMargins(12, 8, 12, 8);
-    drawerOuter->setSpacing(12);
+    m_drawerOuterLayout = new QHBoxLayout(m_albumDrawer);
+    m_drawerOuterLayout->setContentsMargins(12, 8, 12, 8);
+    m_drawerOuterLayout->setSpacing(12);
 
-    auto* drawerLeft = new QVBoxLayout();
+    m_drawerContentPane = new QWidget(m_albumDrawer);
+    auto* drawerLeft = new QVBoxLayout(m_drawerContentPane);
+    drawerLeft->setContentsMargins(0, 0, 0, 0);
     drawerLeft->setSpacing(6);
 
     auto* dHdr = new QHBoxLayout();
-    auto* dCloseBtn = new QPushButton("×", m_albumDrawer);
+    auto* dCloseBtn = new QPushButton("×", m_drawerContentPane);
     dCloseBtn->setFixedWidth(26);
     dCloseBtn->setToolTip("Close album drawer");
 
     auto* dText = new QVBoxLayout();
-    m_drawerTitle = new QLabel("", m_albumDrawer);
+    m_drawerTitle = new QLabel("", m_drawerContentPane);
     m_drawerTitle->setStyleSheet("font-size: 15px; font-weight: 700;");
-    m_drawerSub = new QLabel("", m_albumDrawer);
+    m_drawerSub = new QLabel("", m_drawerContentPane);
     m_drawerSub->setStyleSheet("color: #9aa0b0; font-size: 12px;");
     dText->addWidget(m_drawerTitle);
     dText->addWidget(m_drawerSub);
 
-    auto* dPlayBtn = new QPushButton("▶ Play Album", m_albumDrawer);
-    auto* dQueueBtn = new QPushButton("+ Queue", m_albumDrawer);
+    auto* dPlayBtn = new QPushButton("▶ Play Album", m_drawerContentPane);
+    auto* dQueueBtn = new QPushButton("+ Queue", m_drawerContentPane);
 
     dHdr->addWidget(dCloseBtn);
     dHdr->addSpacing(4);
@@ -917,7 +931,7 @@ void MainWindow::setupUi() {
     dHdr->addWidget(dQueueBtn);
     drawerLeft->addLayout(dHdr);
 
-    m_drawerTable = new QTableWidget(0, 6, m_albumDrawer);
+    m_drawerTable = new QTableWidget(0, 6, m_drawerContentPane);
     m_drawerTable->setHorizontalHeaderLabels({"#", "Title", "Artist", "Format", "★", "Time"});
     m_drawerTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
     m_drawerTable->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
@@ -931,17 +945,17 @@ void MainWindow::setupUi() {
     m_drawerTable->setShowGrid(false);
     m_drawerTable->setAlternatingRowColors(true);
     m_drawerTable->setContextMenuPolicy(Qt::CustomContextMenu);
-    m_drawerTable2 = new QTableWidget(0, 4, m_albumDrawer);
+    m_drawerTable2 = new QTableWidget(0, 4, m_drawerContentPane);
     m_drawerTable2->setVisible(false);
     drawerLeft->addWidget(m_drawerTable, 1);
 
     m_drawerArt = new QLabel(m_albumDrawer);
-    m_drawerArt->setFixedSize(160, 160);
+    m_drawerArt->setFixedSize(180, 180);
     m_drawerArt->setScaledContents(true);
-    m_drawerArt->setStyleSheet("background: #1b1c22; border-radius: 6px;");
+    m_drawerArt->setStyleSheet("background: #1b1c22; border: 1px solid #2b2f3f;");
 
-    drawerOuter->addLayout(drawerLeft, 1);
-    drawerOuter->addWidget(m_drawerArt, 0, Qt::AlignVCenter);
+    m_drawerOuterLayout->addWidget(m_drawerArt, 0, Qt::AlignTop);
+    m_drawerOuterLayout->addWidget(m_drawerContentPane, 1);
 
     centerSplitter->addWidget(m_albumDrawer);
     centerSplitter->setStretchFactor(0, 3);
@@ -1348,6 +1362,14 @@ void MainWindow::setupUi() {
         });
 
         panelsMenu->addSeparator();
+
+        m_actShowMenuBar = panelsMenu->addAction("Show Top Menu Bar");
+        m_actShowMenuBar->setCheckable(true);
+        m_actShowMenuBar->setChecked(QSettings("Honeycomb", "Honeycomb").value("ui/showMenuBar", true).toBool());
+        connect(m_actShowMenuBar, &QAction::toggled, this, [this](bool on) {
+            if (menuBar()) menuBar()->setVisible(on);
+            QSettings("Honeycomb", "Honeycomb").setValue("ui/showMenuBar", on);
+        });
 
         QAction* appearAct = panelsMenu->addAction("UI & Font Preferences...");
         connect(appearAct, &QAction::triggered, this, &MainWindow::openAppearanceDialog);
@@ -2813,6 +2835,14 @@ void MainWindow::groupTracksAsSinglesChart(const QVector<Track>& tracks) {
 }
 
 void MainWindow::openAlbumDrawer(const Album& album) {
+    if (m_albumDrawer && m_albumDrawer->isVisible() &&
+        m_drawerAlbum.album == album.album &&
+        m_drawerAlbum.albumArtist == album.albumArtist &&
+        m_drawerAlbum.folderPath == album.folderPath) {
+        closeAlbumDrawer();
+        return;
+    }
+
     Collection active;
     for (const auto& c : m_collections) {
         if (c.id == m_activeCollectionId) {
@@ -2835,7 +2865,7 @@ void MainWindow::openAlbumDrawer(const Album& album) {
         });
     }
 
-    m_drawerArt->setPixmap(m_artCache->getFullArtwork(album.artHash, 160));
+    m_drawerArt->setPixmap(m_artCache->getFullArtwork(album.artHash, 180));
     m_drawerTitle->setText(album.album);
     const QString discStr = album.discCount > 1 ? QString("  •  %1 discs").arg(album.discCount) : "";
     const QString yearStr = album.year > 0 ? QString("  •  %1").arg(album.year) : "";
@@ -4303,9 +4333,194 @@ void MainWindow::openCdRipperDialog() {
 void MainWindow::openAppearanceDialog() {
     AppearanceDialog dlg(this);
     connect(&dlg, &AppearanceDialog::preferencesApplied, this, [this](const UiPreferences& p) {
-        applyUiDensity(p.tableRowHeightPx);
+        applyUiPreferences(p);
     });
     dlg.exec();
+}
+
+void MainWindow::setupMenuBar() {
+    QMenuBar* mb = menuBar();
+    mb->clear();
+
+    // File
+    QMenu* fileMenu = mb->addMenu("&File");
+    connect(fileMenu->addAction("Add Music Folder..."), &QAction::triggered, this, &MainWindow::onAddMusicFolder);
+    connect(fileMenu->addAction("Manage Library Folders..."), &QAction::triggered, this, &MainWindow::openLibraryFoldersDialog);
+    connect(fileMenu->addAction("Rescan Library (Fast Incremental)"), &QAction::triggered, this, [this]() {
+        const QStringList folders = m_db.libraryFolders();
+        if (!folders.isEmpty()) m_scanner->startScan(folders, false, false);
+    });
+    connect(fileMenu->addAction("Force Full Deep Rescan"), &QAction::triggered, this, [this]() {
+        const QStringList folders = m_db.libraryFolders();
+        if (!folders.isEmpty()) m_scanner->startScan(folders, false, true);
+    });
+    fileMenu->addSeparator();
+    connect(fileMenu->addAction("Rip Audio CD..."), &QAction::triggered, this, &MainWindow::openCdRipperDialog);
+    connect(fileMenu->addAction("Sync to USB / Portable Device..."), &QAction::triggered, this, &MainWindow::openDeviceSyncDialog);
+    fileMenu->addSeparator();
+    connect(fileMenu->addAction("Backup Library & Settings..."), &QAction::triggered, this, &MainWindow::backupLibrary);
+    connect(fileMenu->addAction("Restore Library from Backup..."), &QAction::triggered, this, &MainWindow::restoreLibrary);
+    fileMenu->addSeparator();
+    connect(fileMenu->addAction("&Quit"), &QAction::triggered, this, [this]() {
+        m_forceQuit = true;
+        qApp->quit();
+    });
+
+    // Edit
+    QMenu* editMenu = mb->addMenu("&Edit");
+    connect(editMenu->addAction("&Preferences (UI, Fonts & Layout)..."), &QAction::triggered, this, &MainWindow::openAppearanceDialog);
+    connect(editMenu->addAction("Track Highlighting Rules..."), &QAction::triggered, this, &MainWindow::openHighlightRulesDialog);
+    connect(editMenu->addAction("Custom / Virtual Tags..."), &QAction::triggered, this, &MainWindow::openCustomTagsDialog);
+    connect(editMenu->addAction("Keyboard Shortcuts..."), &QAction::triggered, this, &MainWindow::openShortcutsDialog);
+
+    // View
+    QMenu* viewMenu = mb->addMenu("&View");
+    QAction* toggleMbAct = viewMenu->addAction("Show Menu Bar");
+    toggleMbAct->setCheckable(true);
+    toggleMbAct->setShortcut(QKeySequence("Ctrl+M"));
+    toggleMbAct->setChecked(QSettings("Honeycomb", "Honeycomb").value("ui/showMenuBar", true).toBool());
+    connect(toggleMbAct, &QAction::toggled, this, [this](bool on) {
+        if (menuBar()) menuBar()->setVisible(on);
+        if (m_actShowMenuBar) {
+            m_actShowMenuBar->blockSignals(true);
+            m_actShowMenuBar->setChecked(on);
+            m_actShowMenuBar->blockSignals(false);
+        }
+        QSettings("Honeycomb", "Honeycomb").setValue("ui/showMenuBar", on);
+    });
+    // Keep Ctrl+M working even when menu bar is hidden
+    auto* mbShortcut = new QShortcut(QKeySequence("Ctrl+M"), this);
+    connect(mbShortcut, &QShortcut::activated, this, [this, toggleMbAct]() {
+        const bool next = !(menuBar() && menuBar()->isVisible());
+        toggleMbAct->setChecked(next);
+    });
+
+    viewMenu->addSeparator();
+    connect(viewMenu->addAction("Toggle Left Sidebar"), &QAction::triggered, this, [this]() {
+        if (m_leftPane) m_leftPane->setVisible(!m_leftPane->isVisible());
+    });
+    connect(viewMenu->addAction("Toggle Right Sidebar (Now Playing)"), &QAction::triggered, this, [this]() {
+        if (m_rightPane) m_rightPane->setVisible(!m_rightPane->isVisible());
+    });
+    connect(viewMenu->addAction("Toggle Column Browser"), &QAction::triggered, this, [this]() {
+        if (m_colBrowserBtn) m_colBrowserBtn->toggle();
+    });
+    connect(viewMenu->addAction("Toggle Thumbnail Browser"), &QAction::triggered, this, [this]() {
+        if (m_thumbBrowserBtn) m_thumbBrowserBtn->toggle();
+    });
+    viewMenu->addSeparator();
+    connect(viewMenu->addAction("Compact Player Mode"), &QAction::triggered, this, &MainWindow::toggleCompactPlayer);
+    connect(viewMenu->addAction("Mini Player"), &QAction::triggered, this, &MainWindow::enterMiniPlayer);
+    connect(viewMenu->addAction("Theater Mode (Full Screen)"), &QAction::triggered, this, &MainWindow::enterTheaterMode);
+
+    // Controls
+    QMenu* ctrlMenu = mb->addMenu("&Controls");
+    connect(ctrlMenu->addAction("Play / Pause"), &QAction::triggered, this, &MainWindow::activeTogglePause);
+    connect(ctrlMenu->addAction("Previous Track"), &QAction::triggered, this, &MainWindow::playPrev);
+    connect(ctrlMenu->addAction("Next Track"), &QAction::triggered, this, &MainWindow::playNext);
+    connect(ctrlMenu->addAction("Stop"), &QAction::triggered, this, &MainWindow::activeStop);
+    ctrlMenu->addSeparator();
+    connect(ctrlMenu->addAction("Auto-DJ Settings..."), &QAction::triggered, this, &MainWindow::openAutoDjSettings);
+    connect(ctrlMenu->addAction("10-Band Equalizer..."), &QAction::triggered, this, &MainWindow::openEqualizer);
+    connect(ctrlMenu->addAction("DSP Effects & Sleep Timer..."), &QAction::triggered, this, &MainWindow::openDspSleepDialog);
+
+    // Tools
+    QMenu* toolsMenu = mb->addMenu("&Tools");
+    connect(toolsMenu->addAction("Batch Download Missing Cover Art..."), &QAction::triggered, this, &MainWindow::openBatchCoverArtDialog);
+    connect(toolsMenu->addAction("Batch Download Missing Artist Pictures..."), &QAction::triggered, this, [this]() {
+        if (!m_artistImageCache) return;
+        QStringList artists = m_db.distinctValuesForField(FilterField::AlbumArtist);
+        artists.append(m_db.distinctValuesForField(FilterField::Artist));
+        if (m_scanStatusLabel) m_scanStatusLabel->setText("Checking missing artist pictures...");
+        m_artistImageCache->fetchBatch(artists);
+    });
+    connect(toolsMenu->addAction("Identify Tracks (AcoustID Fingerprint)..."), &QAction::triggered, this, [this]() { openAcoustIdDialog(); });
+    connect(toolsMenu->addAction("Analyze BPM (Tempo)..."), &QAction::triggered, this, [this]() { openBpmAnalyzer(); });
+    connect(toolsMenu->addAction("Library Health & Duplicate Finder..."), &QAction::triggered, this, &MainWindow::openLibraryHealthDialog);
+    connect(toolsMenu->addAction("Playlist Mixer..."), &QAction::triggered, this, &MainWindow::openPlaylistMixerDialog);
+    connect(toolsMenu->addAction("Synced Lyrics Editor..."), &QAction::triggered, this, &MainWindow::openLyricsEditor);
+
+    // Help
+    QMenu* helpMenu = mb->addMenu("&Help");
+    connect(helpMenu->addAction("About Honeycomb"), &QAction::triggered, this, [this]() {
+        QMessageBox::about(
+            this, "About Honeycomb",
+            QString("<b>Honeycomb %1</b><br><br>"
+                    "High-performance Linux music library manager & audiophile player.<br>"
+                    "Press <b>Ctrl+M</b> anytime to toggle the top menu bar.")
+                .arg(qApp->applicationVersion()));
+    });
+}
+
+void MainWindow::applyUiPreferences(const UiPreferences& prefs) {
+    applyUiDensity(prefs.tableRowHeightPx);
+
+    if (menuBar()) menuBar()->setVisible(prefs.showMenuBar);
+    if (m_actShowMenuBar) {
+        m_actShowMenuBar->blockSignals(true);
+        m_actShowMenuBar->setChecked(prefs.showMenuBar);
+        m_actShowMenuBar->blockSignals(false);
+    }
+
+    ArtistImageCache::setSquareArtistPictures(prefs.squareArtistPictures);
+    AlbumGridView::setSquareCovers(prefs.squareAlbumCovers);
+    if (m_albumGrid && m_albumGrid->viewport()) m_albumGrid->viewport()->update();
+
+    if (m_drawerArt) {
+        m_drawerArt->setStyleSheet(prefs.squareAlbumCovers
+                                       ? "background: #1b1c22; border: 1px solid #2b2f3f;"
+                                       : "background: #1b1c22; border-radius: 6px;");
+    }
+
+    applyThumbBrowserOrientation(prefs.thumbBrowserVertical);
+    applyDrawerArtSide(prefs.drawerArtSide);
+
+    if (m_thumbBrowser && m_thumbBrowser->isVisible()) {
+        m_thumbBrowser->refreshIcons();
+    }
+    if (m_artistImageCache && !m_lastBioArtist.isEmpty() && m_bioPhotoLabel && m_bioPhotoLabel->isVisible()) {
+        QPixmap px = m_artistImageCache->getArtistImage(m_lastBioArtist);
+        if (!px.isNull()) {
+            const QPixmap portrait = ArtistImageCache::makeCircularPixmap(px, 168);
+            m_bioPhotoLabel->setPixmap(portrait);
+            if (m_nowPlayingPage && m_bioTextLabel) {
+                m_nowPlayingPage->setArtistBio(m_bioTextLabel->text(), portrait);
+            }
+        }
+    }
+}
+
+void MainWindow::applyThumbBrowserOrientation(bool vertical) {
+    if (!m_thumbBrowser || !m_thumbTopSlot || !m_thumbCenterSplitter) return;
+    const bool wasVisible = m_thumbBrowser->isVisible();
+    m_thumbBrowser->setVerticalMode(vertical);
+
+    if (vertical) {
+        m_thumbTopSlot->removeWidget(m_thumbBrowser);
+        if (m_thumbCenterSplitter->indexOf(m_thumbBrowser) < 0) {
+            m_thumbCenterSplitter->insertWidget(0, m_thumbBrowser);
+            m_thumbCenterSplitter->setStretchFactor(0, 0);
+            m_thumbCenterSplitter->setStretchFactor(1, 1);
+            m_thumbCenterSplitter->setSizes({230, 900});
+        }
+    } else {
+        m_thumbBrowser->setParent(m_thumbTopSlot->parentWidget());
+        m_thumbTopSlot->addWidget(m_thumbBrowser);
+    }
+    m_thumbBrowser->setVisible(wasVisible);
+}
+
+void MainWindow::applyDrawerArtSide(const QString& side) {
+    if (!m_drawerOuterLayout || !m_drawerArt || !m_drawerContentPane) return;
+    m_drawerOuterLayout->removeWidget(m_drawerArt);
+    m_drawerOuterLayout->removeWidget(m_drawerContentPane);
+    if (side == "right") {
+        m_drawerOuterLayout->addWidget(m_drawerContentPane, 1);
+        m_drawerOuterLayout->addWidget(m_drawerArt, 0, Qt::AlignTop);
+    } else {
+        m_drawerOuterLayout->addWidget(m_drawerArt, 0, Qt::AlignTop);
+        m_drawerOuterLayout->addWidget(m_drawerContentPane, 1);
+    }
 }
 
 void MainWindow::openPlaylistMixerDialog() {

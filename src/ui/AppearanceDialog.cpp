@@ -74,6 +74,33 @@ AppearanceDialog::AppearanceDialog(QWidget* parent)
     densForm->addRow("", m_compactButtonsCheck);
     root->addWidget(densGroup);
 
+    // ── Layout & Artwork Style (MusicBee-style) ───────────────────────────
+    auto* styleGroup = new QGroupBox("Layout & Artwork Style", this);
+    auto* styleForm = new QFormLayout(styleGroup);
+
+    m_showMenuBarCheck = new QCheckBox("Show Top Menu Bar (File / Edit / View / Controls / Tools / Help)", this);
+    styleForm->addRow("", m_showMenuBarCheck);
+
+    m_thumbOrientCombo = new QComboBox(this);
+    m_thumbOrientCombo->addItem("Vertical (Left Panel)", true);
+    m_thumbOrientCombo->addItem("Horizontal (Top Strip)", false);
+    styleForm->addRow("Thumbnail Browser:", m_thumbOrientCombo);
+
+    m_artistShapeCombo = new QComboBox(this);
+    m_artistShapeCombo->addItem("Square (Classic Media)", true);
+    m_artistShapeCombo->addItem("Round (Circular Portrait)", false);
+    styleForm->addRow("Artist Pictures:", m_artistShapeCombo);
+
+    m_squareCoversCheck = new QCheckBox("Square Album Covers (no rounded corners, like real CDs/vinyl)", this);
+    styleForm->addRow("", m_squareCoversCheck);
+
+    m_drawerArtSideCombo = new QComboBox(this);
+    m_drawerArtSideCombo->addItem("Left Side (MusicBee Style)", "left");
+    m_drawerArtSideCombo->addItem("Right Side", "right");
+    styleForm->addRow("Album Drawer Artwork:", m_drawerArtSideCombo);
+
+    root->addWidget(styleGroup);
+
     // ── Buttons ────────────────────────────────────────────────────────────
     auto* bottomRow = new QHBoxLayout();
     auto* resetBtn = new QPushButton("Reset Defaults", this);
@@ -104,6 +131,11 @@ AppearanceDialog::AppearanceDialog(QWidget* parent)
     connect(m_tableFontSpin, &QSpinBox::valueChanged, this, [this]() { applyLive(); });
     connect(m_densityCombo, &QComboBox::currentIndexChanged, this, [this]() { applyLive(); });
     connect(m_compactButtonsCheck, &QCheckBox::toggled, this, [this]() { applyLive(); });
+    connect(m_showMenuBarCheck, &QCheckBox::toggled, this, [this]() { applyLive(); });
+    connect(m_thumbOrientCombo, &QComboBox::currentIndexChanged, this, [this]() { applyLive(); });
+    connect(m_artistShapeCombo, &QComboBox::currentIndexChanged, this, [this]() { applyLive(); });
+    connect(m_squareCoversCheck, &QCheckBox::toggled, this, [this]() { applyLive(); });
+    connect(m_drawerArtSideCombo, &QComboBox::currentIndexChanged, this, [this]() { applyLive(); });
 
     connect(resetBtn, &QPushButton::clicked, this, [this]() {
         UiPreferences def;
@@ -149,6 +181,11 @@ void AppearanceDialog::loadIntoWidgets(const UiPreferences& p) {
     m_densityCombo->setCurrentIndex(densIdx);
 
     m_compactButtonsCheck->setChecked(p.compactButtons);
+    m_showMenuBarCheck->setChecked(p.showMenuBar);
+    m_thumbOrientCombo->setCurrentIndex(p.thumbBrowserVertical ? 0 : 1);
+    m_artistShapeCombo->setCurrentIndex(p.squareArtistPictures ? 0 : 1);
+    m_squareCoversCheck->setChecked(p.squareAlbumCovers);
+    m_drawerArtSideCombo->setCurrentIndex(p.drawerArtSide == "right" ? 1 : 0);
 }
 
 UiPreferences AppearanceDialog::currentPreferences() const {
@@ -161,6 +198,11 @@ UiPreferences AppearanceDialog::currentPreferences() const {
     p.tableFontSizePt = m_tableFontSpin->value();
     p.tableRowHeightPx = m_densityCombo->currentData().toInt();
     p.compactButtons = m_compactButtonsCheck->isChecked();
+    p.showMenuBar = m_showMenuBarCheck->isChecked();
+    p.thumbBrowserVertical = m_thumbOrientCombo->currentData().toBool();
+    p.squareArtistPictures = m_artistShapeCombo->currentData().toBool();
+    p.squareAlbumCovers = m_squareCoversCheck->isChecked();
+    p.drawerArtSide = m_drawerArtSideCombo->currentData().toString();
     return p;
 }
 

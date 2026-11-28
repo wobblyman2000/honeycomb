@@ -61,6 +61,8 @@ public:
     void setAlbums(const QVector<Album>& albums);
     void setArtworkSize(int sizePx);
     int artworkSize() const { return m_artSize; }
+    static void setSquareCovers(bool square);
+    static bool squareCovers();
     void setAvailableAlbumTypes(const QStringList& types) { m_customAlbumTypes = types; }
     void setAvailablePlaylists(const QVector<QPair<QString, QString>>& playlists) { m_playlists = playlists; }
 
