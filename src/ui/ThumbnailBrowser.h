@@ -8,6 +8,7 @@
 #include <QComboBox>
 #include <QListWidget>
 #include <QPushButton>
+#include <QTimer>
 #include <QVector>
 #include <QWidget>
 
@@ -35,6 +36,8 @@ private:
     QStringList valuesForTrack(const Track& t, const QString& categoryKey) const;
     void rebuildTiles();
     void applyTileSize();
+    void hydrateNextBatch();
+    void onArtworkLoaded(const QString& artHash, int sizePx);
     void updateArtistTile(const QString& artistName, const QPixmap& px);
     void showTileContextMenu(const QPoint& pos);
 
@@ -44,6 +47,9 @@ private:
     QComboBox* m_sizeCombo = nullptr;
     QPushButton* m_clearBtn = nullptr;
     QListWidget* m_tileList = nullptr;
+    QTimer* m_hydrateTimer = nullptr;
+    int m_hydrateIndex = 1;
+    int m_autoFetchQueued = 0;
 
     QVector<Track> m_tracks;
     QVector<VirtualTagDef> m_virtualDefs;

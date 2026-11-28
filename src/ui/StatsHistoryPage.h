@@ -38,8 +38,15 @@ private:
     QTableWidget* m_topTracksTable = nullptr;
     QTableWidget* m_topGenresTable = nullptr;
     QTableWidget* m_historyTable = nullptr;
+    QTableWidget* m_forgottenTable = nullptr;
+
+    QWidget* m_formatChart = nullptr;
+    QWidget* m_decadeChart = nullptr;
+    QWidget* m_genreChart = nullptr;
+    QWidget* m_bitrateChart = nullptr;
 
     QVector<Database::HistoryEntry> m_history;
+    QVector<Track> m_forgottenGems;
 };
 
 } // namespace honeycomb

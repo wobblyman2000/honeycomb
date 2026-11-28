@@ -31,7 +31,17 @@ QString formatEpoch(int64_t epochSec) {
 
 } // namespace
 
-TrackTableModel::TrackTableModel(QObject* parent) : QAbstractTableModel(parent) {}
+TrackTableModel::TrackTableModel(QObject* parent) : QAbstractTableModel(parent) {
+    m_highlightRules = HighlightRulesDialog::loadRules();
+}
+
+void TrackTableModel::reloadHighlightRules() {
+    m_highlightRules = HighlightRulesDialog::loadRules();
+    if (!m_tracks.isEmpty()) {
+        emit dataChanged(index(0, 0), index(m_tracks.size() - 1, kColumnCount - 1),
+                         {Qt::ForegroundRole, Qt::BackgroundRole});
+    }
+}
 
 void TrackTableModel::setTracks(const QVector<Track>& tracks) {
     beginResetModel();
@@ -49,12 +59,24 @@ int TrackTableModel::columnCount(const QModelIndex& parent) const {
 
 QVariant TrackTableModel::data(const QModelIndex& index, int role) const {
     if (!index.isValid() || index.row() < 0 || index.row() >= m_tracks.size()) return {};
-    if (role == Qt::ForegroundRole && index.column() == 13) {
-        return QColor("#f5a623");
+    const Track& t = m_tracks[index.row()];
+
+    if (role == Qt::ForegroundRole) {
+        if (index.column() == 13) return QColor("#f5a623");
+        QColor txt, bg;
+        if (HighlightRulesDialog::evaluateTrack(m_highlightRules, t, txt, bg) && txt.isValid()) {
+            return txt;
+        }
+        return {};
+    }
+    if (role == Qt::BackgroundRole) {
+        QColor txt, bg;
+        if (HighlightRulesDialog::evaluateTrack(m_highlightRules, t, txt, bg) && bg.isValid()) {
+            return bg;
+        }
+        return {};
     }
     if (role != Qt::DisplayRole) return {};
-
-    const Track& t = m_tracks[index.row()];
     switch (index.column()) {
     case 0:
         if (t.discNumber > 1 && t.trackNumber > 0)
@@ -253,6 +275,10 @@ void TrackTableView::saveHeaderState() {
     QSettings("Honeycomb", "Honeycomb").setValue("ui/trackTable/headerStateV3", horizontalHeader()->saveState());
 }
 
+void TrackTableView::reloadHighlightRules() {
+    if (m_model) m_model->reloadHighlightRules();
+}
+
 void TrackTableView::showHeaderContextMenu(const QPoint& pos) {
     QMenu menu(this);
     menu.setTitle("Columns");
@@ -362,6 +388,7 @@ void TrackTableView::contextMenuEvent(QContextMenuEvent* event) {
             : QString("Edit Tags..."));
     QMenu* toolsMenu = menu.addMenu("Tools");
     QAction* autoTagAct = toolsMenu->addAction("Auto-Tag & Fetch Art (MusicBrainz)...");
+    QAction* identifyAct = toolsMenu->addAction("Identify via AcoustID Fingerprint...");
     QAction* autoTagFileAct = toolsMenu->addAction("Auto-Tag from Filename...");
     QAction* batchTagAct = toolsMenu->addAction("Batch Tag Tools (Find/Replace & Case)...");
     QAction* customTagAct = toolsMenu->addAction("Set Custom Tag...");
@@ -405,6 +432,8 @@ void TrackTableView::contextMenuEvent(QContextMenuEvent* event) {
         emit editTagsRequested(selectedTracks);
     } else if (chosen == autoTagAct) {
         emit autoTagTracksRequested(selectedTracks);
+    } else if (chosen == identifyAct) {
+        emit identifyTracksRequested(selectedTracks);
     } else if (chosen == autoTagFileAct) {
         emit autoTagFromFilenameRequested(selectedTracks);
     } else if (chosen == batchTagAct) {

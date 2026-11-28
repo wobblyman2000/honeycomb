@@ -4,6 +4,7 @@
 #include "cast/CastController.h"
 #include "cast/CastDiscovery.h"
 #include "core/Collection.h"
+#include "core/EmbeddedArtHelper.h"
 #include "db/Database.h"
 #include "linux/MprisService.h"
 #include "scanner/LibraryScanner.h"
@@ -15,9 +16,11 @@
 #include "ui/AlbumGridView.h"
 #include "ui/AlbumTracksView.h"
 #include "ui/ArtCache.h"
+#include "ui/ArtistsView.h"
 #include "ui/AudiobooksPage.h"
 #include "ui/AutoDjDialog.h"
 #include "ui/ColumnBrowser.h"
+#include "ui/CompactPlayerWindow.h"
 #include "ui/DspSleepDialog.h"
 #include "ui/FolderTreePage.h"
 #include "ui/LyricsReader.h"
@@ -132,6 +135,10 @@ private:
     void openBatchCoverArtDialog();
     void openLyricsEditor();
     void onSaveSearchAsSmartPlaylist();
+    void openAcoustIdDialog(const QVector<Track>& tracks = QVector<Track>());
+    void openHighlightRulesDialog();
+    void toggleCompactPlayer();
+    void embedExtraPictureForCurrentTrack();
     void applyUiDensity(int rowHeightPx);
     void activateNowPlaying();
     void activateAudiobooks();
@@ -260,6 +267,7 @@ private:
     QAction* m_trayNowPlayingAct = nullptr;
     TheaterWindow* m_theater = nullptr;
     MiniPlayerWindow* m_miniPlayer = nullptr;
+    CompactPlayerWindow* m_compactPlayer = nullptr;
 
     QVector<Collection> m_collections;
     QString m_activeCollectionId;
@@ -308,6 +316,10 @@ private:
     QAction* m_actAlphaBar = nullptr;
     QAction* m_actNotify = nullptr;
     bool m_notifyTrackChange = true;
+    QTimer* m_artRotateTimer = nullptr;
+    QVector<EmbeddedArtImage> m_embeddedArts;
+    int m_embeddedArtIdx = 0;
+    bool m_rotateEmbeddedArt = true;
 
     QWidget* m_alphaBar = nullptr;
     QString m_alphaFilter; // "", "#", or "A".."Z"
@@ -320,6 +332,7 @@ private:
     AlbumGridView* m_albumGrid = nullptr;
     AlbumTracksView* m_albumTracks = nullptr;
     TrackTableView* m_trackTable = nullptr;
+    ArtistsView* m_artistsView = nullptr;
     RadioPage* m_radioPage = nullptr;
     PodcastPage* m_podcastPage = nullptr;
     AudiobooksPage* m_audiobooksPage = nullptr;

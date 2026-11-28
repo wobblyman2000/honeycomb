@@ -17,6 +17,7 @@ public:
     explicit EqualizerDialog(AudioEngine* audio, QWidget* parent = nullptr);
 
     static void applySavedEqualizer(AudioEngine* audio);
+    static QString applyPresetForGenre(AudioEngine* audio, const QString& trackGenre);
 
 private:
     void applyCurrentToEngine();
@@ -26,6 +27,7 @@ private:
 
     AudioEngine* m_audio = nullptr;
     QCheckBox* m_enableCheck = nullptr;
+    QCheckBox* m_autoGenreCheck = nullptr;
     QComboBox* m_presetCombo = nullptr;
     QSlider* m_preampSlider = nullptr;
     QLabel* m_preampLabel = nullptr;

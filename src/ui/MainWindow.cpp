@@ -1,4 +1,5 @@
 #include "MainWindow.h"
+#include "AcoustIdDialog.h"
 #include "AppIcon.h"
 #include "AppearanceDialog.h"
 #include "AutoOrganizeDialog.h"
@@ -13,6 +14,7 @@
 #include "CustomTagsDialog.h"
 #include "DeviceSyncDialog.h"
 #include "EqualizerDialog.h"
+#include "HighlightRulesDialog.h"
 #include "LibraryHealthDialog.h"
 #include "LyricsEditorDialog.h"
 #include "PlaylistMixerDialog.h"
@@ -25,6 +27,7 @@
 #include <QActionGroup>
 #include <QProcess>
 #include <QApplication>
+#include <QBuffer>
 #include <QCheckBox>
 #include <QColorDialog>
 #include <QXmlStreamReader>
@@ -197,6 +200,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
         if (m_mpris) m_mpris->setPositionSeconds(pos);
         if (m_theater) m_theater->setPositionSeconds(pos, m_currentDurationSec);
         if (m_miniPlayer) m_miniPlayer->setPositionSeconds(pos, m_currentDurationSec);
+        if (m_compactPlayer) m_compactPlayer->setPosition(pos, m_currentDurationSec);
         if (m_waveform) m_waveform->setPositionSeconds(pos);
         updateSidebarLyrics(static_cast<int64_t>(pos * 1000.0));
 
@@ -229,8 +233,23 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
         if (m_mpris) m_mpris->setPlaybackState(st);
         if (m_theater) m_theater->setPlaybackState(st);
         if (m_miniPlayer) m_miniPlayer->setPlaybackState(st);
+        if (m_compactPlayer) m_compactPlayer->setPlaying(st == AudioEngine::State::Playing);
         if (m_spectrum) m_spectrum->setPlaying(st == AudioEngine::State::Playing);
     };
+
+    m_rotateEmbeddedArt = QSettings("Honeycomb", "Honeycomb").value("ui/rotateEmbeddedArt", true).toBool();
+    m_artRotateTimer = new QTimer(this);
+    m_artRotateTimer->setInterval(12000);
+    connect(m_artRotateTimer, &QTimer::timeout, this, [this]() {
+        if (!m_rotateEmbeddedArt || m_embeddedArts.size() < 2 || !m_npArtLabel) return;
+        m_embeddedArtIdx = (m_embeddedArtIdx + 1) % m_embeddedArts.size();
+        const auto& img = m_embeddedArts[m_embeddedArtIdx];
+        m_npArtLabel->setPixmap(img.pixmap.scaled(220, 220, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+        m_npArtLabel->setToolTip(QString("Embedded Artwork (%1 / %2): %3")
+                                     .arg(m_embeddedArtIdx + 1)
+                                     .arg(m_embeddedArts.size())
+                                     .arg(img.typeName));
+    });
 
     auto onTrackDone = [this]() {
         if (m_queueIndex >= 0 && m_queueIndex < m_queue.size()) {
@@ -517,6 +536,7 @@ void MainWindow::setupUi() {
     m_viewModeCombo->addItem("Album Covers", static_cast<int>(ViewMode::AlbumCovers));
     m_viewModeCombo->addItem("Album & Tracks", static_cast<int>(ViewMode::AlbumAndTracks));
     m_viewModeCombo->addItem("Tracks Table", static_cast<int>(ViewMode::TracksTable));
+    m_viewModeCombo->addItem("Artists", static_cast<int>(ViewMode::Artists));
 
     m_sortCombo = new QComboBox(centerPane);
     m_sortCombo->addItem("Sort: Artist / Year", static_cast<int>(SortOrder::AlbumArtistYear));
@@ -691,9 +711,23 @@ void MainWindow::setupUi() {
     m_albumGrid = new AlbumGridView(m_artCache, m_viewStack);
     m_albumTracks = new AlbumTracksView(m_artCache, m_viewStack);
     m_trackTable = new TrackTableView(m_viewStack);
+    m_artistsView = new ArtistsView(m_artCache, m_artistImageCache, m_viewStack);
     m_viewStack->addWidget(m_albumGrid);
     m_viewStack->addWidget(m_albumTracks);
     m_viewStack->addWidget(m_trackTable);
+    m_viewStack->addWidget(m_artistsView);
+    connect(m_artistsView, &ArtistsView::playTracksRequested, this, &MainWindow::playQueue);
+    connect(m_artistsView, &ArtistsView::queueTracksRequested, this, [this](const QVector<Track>& tracks, bool playNext) {
+        if (tracks.isEmpty()) return;
+        if (playNext && m_queueIndex >= 0 && m_queueIndex < m_queue.size()) {
+            for (int i = tracks.size() - 1; i >= 0; --i) {
+                m_queue.insert(m_queueIndex + 1, tracks[i]);
+            }
+        } else {
+            for (const Track& t : tracks) m_queue.append(t);
+        }
+        refreshQueueWidget();
+    });
     m_radioPage = new RadioPage(&m_db, m_viewStack);
     m_podcastPage = new PodcastPage(&m_db, m_viewStack);
     m_audiobooksPage = new AudiobooksPage(&m_db, m_viewStack);
@@ -1324,6 +1358,23 @@ void MainWindow::setupUi() {
 
         m_actPartyMode = panelsMenu->addAction("Party Mode (Lock UI)...");
         connect(m_actPartyMode, &QAction::triggered, this, &MainWindow::togglePartyMode);
+
+        connect(panelsMenu->addAction("Compact Player Mode (Always-on-Top Bar)"),
+                &QAction::triggered, this, &MainWindow::toggleCompactPlayer);
+
+        QAction* rotArtAct = panelsMenu->addAction("Rotate Multiple Embedded Artworks (12s)");
+        rotArtAct->setCheckable(true);
+        rotArtAct->setChecked(m_rotateEmbeddedArt);
+        connect(rotArtAct, &QAction::toggled, this, [this](bool on) {
+            m_rotateEmbeddedArt = on;
+            QSettings("Honeycomb", "Honeycomb").setValue("ui/rotateEmbeddedArt", on);
+            if (m_artRotateTimer) {
+                if (on && m_embeddedArts.size() >= 2) m_artRotateTimer->start();
+                else m_artRotateTimer->stop();
+            }
+        });
+        connect(panelsMenu->addAction("Embed Extra Picture (Back / Booklet / Disc)..."),
+                &QAction::triggered, this, &MainWindow::embedExtraPictureForCurrentTrack);
 
         m_minimizeToTray = QSettings("Honeycomb", "Honeycomb").value("ui/minimizeToTray", false).toBool();
         QAction* minTrayAct = panelsMenu->addAction("Minimize to System Tray on Close");
@@ -2075,6 +2126,7 @@ void MainWindow::setupUi() {
     });
     connect(m_trackTable, &TrackTableView::editTagsRequested, this, &MainWindow::openTagEditor);
     connect(m_trackTable, &TrackTableView::autoTagTracksRequested, this, &MainWindow::openAutoTagger);
+    connect(m_trackTable, &TrackTableView::identifyTracksRequested, this, &MainWindow::openAcoustIdDialog);
     connect(m_trackTable, &TrackTableView::autoTagFromFilenameRequested, this, &MainWindow::openAutoTagFromFilename);
     connect(m_trackTable, &TrackTableView::batchTagToolsRequested, this, &MainWindow::openBatchTagTools);
     connect(m_trackTable, &TrackTableView::setCustomTagRequested, this, &MainWindow::assignCustomTagToTracks);
@@ -2687,6 +2739,14 @@ void MainWindow::refreshCurrentView(bool resetColumnBrowser) {
                                   .arg(groupByFolder ? "folders" : "albums")
                                   .arg(tracks.size())
                                   .arg(thumbNote));
+    } else if (mode == ViewMode::Artists) {
+        m_viewStack->setCurrentWidget(m_artistsView);
+        const auto tracks = filterTracksByAlpha(
+            filterTracksByThumb(
+                m_db.queryTracks(rules, search, sort, QString(), QString(), active.limitCount, active.limitOrder)),
+            false);
+        m_artistsView->setTracks(tracks);
+        updateStatusSelection(QString("%1 tracks (Artists View)%2").arg(tracks.size()).arg(thumbNote));
     } else {
         m_viewStack->setCurrentWidget(m_trackTable);
         const auto tracks = filterTracksByAlpha(
@@ -3101,6 +3161,10 @@ void MainWindow::playTrackAtIndex(int index) {
     if (m_castingActive) {
         m_cast->playTrack(t, artFileForHash(t.artHash), resumeSec > 5.0 ? resumeSec : 0.0);
     } else {
+        const QString autoEq = EqualizerDialog::applyPresetForGenre(m_audio, t.genre);
+        if (!autoEq.isEmpty() && m_scanStatusLabel) {
+            m_scanStatusLabel->setText(QString("Auto-EQ: %1").arg(autoEq));
+        }
         m_audio->playFile(t.path);
         if (resumeSec > 5.0) {
             const QString targetPath = t.path;
@@ -3401,7 +3465,22 @@ void MainWindow::updateNowPlayingPanel(const Track& t) {
     } else if (!m_currentFanart.isNull() && m_theater) {
         m_theater->setFanartBackdrop(m_currentFanart);
     }
+    m_embeddedArts = extractAllEmbeddedArtworks(t.path);
+    m_embeddedArtIdx = 0;
+    if (m_artRotateTimer) {
+        if (m_rotateEmbeddedArt && m_embeddedArts.size() >= 2) {
+            m_artRotateTimer->start();
+            if (m_npArtLabel) {
+                m_npArtLabel->setToolTip(QString("Embedded Artwork (1 / %1): %2")
+                                             .arg(m_embeddedArts.size())
+                                             .arg(m_embeddedArts.first().typeName));
+            }
+        } else {
+            m_artRotateTimer->stop();
+        }
+    }
     if (m_miniPlayer) m_miniPlayer->setTrack(t);
+    if (m_compactPlayer) m_compactPlayer->setTrack(t);
 }
 
 void MainWindow::updateSidebarLyrics(int64_t posMs) {
@@ -4266,6 +4345,133 @@ void MainWindow::openBatchCoverArtDialog() {
     }
 }
 
+void MainWindow::openAcoustIdDialog(const QVector<Track>& tracks) {
+    QVector<Track> target = tracks;
+    if (target.isEmpty()) {
+        // Default to currently playing track or tracks missing title/artist
+        const auto all = m_db.queryTracks(RuleGroup{}, QString(), SortOrder::AlbumArtistYear);
+        for (const Track& t : all) {
+            if (t.artist.trimmed().isEmpty() || t.album.trimmed().isEmpty() ||
+                t.artist.compare("Unknown Artist", Qt::CaseInsensitive) == 0) {
+                target.append(t);
+            }
+        }
+        if (target.isEmpty() && m_queueIndex >= 0 && m_queueIndex < m_queue.size()) {
+            target.append(m_queue[m_queueIndex]);
+        }
+        if (target.isEmpty()) {
+            target = all.mid(0, qMin(50, static_cast<int>(all.size())));
+        }
+    }
+    if (target.isEmpty()) {
+        QMessageBox::information(this, "AcoustID Fingerprint", "No tracks found to identify.");
+        return;
+    }
+    AcoustIdDialog dlg(&m_db, target, this);
+    dlg.exec();
+    if (dlg.hasChanges()) {
+        refreshCurrentView(true);
+    }
+}
+
+void MainWindow::openHighlightRulesDialog() {
+    HighlightRulesDialog dlg(this);
+    if (dlg.exec() == QDialog::Accepted) {
+        if (m_trackTable) m_trackTable->reloadHighlightRules();
+    }
+}
+
+void MainWindow::toggleCompactPlayer() {
+    if (!m_compactPlayer) {
+        m_compactPlayer = new CompactPlayerWindow(m_artCache, nullptr);
+        m_compactPlayer->setWindowIcon(createHoneycombIcon());
+        connect(m_compactPlayer, &CompactPlayerWindow::prevClicked, this, &MainWindow::playPrev);
+        connect(m_compactPlayer, &CompactPlayerWindow::playPauseClicked, this, &MainWindow::activeTogglePause);
+        connect(m_compactPlayer, &CompactPlayerWindow::nextClicked, this, &MainWindow::playNext);
+        connect(m_compactPlayer, &CompactPlayerWindow::seekRequested, this, &MainWindow::activeSeekSeconds);
+        connect(m_compactPlayer, &CompactPlayerWindow::volumeChanged, this, [this](int v) {
+            activeSetVolume(v);
+            if (m_volumeSlider) {
+                m_volumeSlider->blockSignals(true);
+                m_volumeSlider->setValue(v);
+                m_volumeSlider->blockSignals(false);
+            }
+        });
+        connect(m_compactPlayer, &CompactPlayerWindow::restoreMainRequested, this, [this]() {
+            if (m_compactPlayer) m_compactPlayer->hide();
+            showNormal();
+            raise();
+            activateWindow();
+        });
+    }
+
+    if (m_compactPlayer->isVisible()) {
+        m_compactPlayer->hide();
+        showNormal();
+        raise();
+        activateWindow();
+        return;
+    }
+
+    if (m_queueIndex >= 0 && m_queueIndex < m_queue.size()) {
+        m_compactPlayer->setTrack(m_queue[m_queueIndex]);
+    }
+    m_compactPlayer->setPlaying(activePlaybackState() == AudioEngine::State::Playing);
+    m_compactPlayer->setPosition(m_currentPosSec, m_currentDurationSec);
+    if (m_volumeSlider) m_compactPlayer->setVolume(m_volumeSlider->value());
+
+    hide();
+    m_compactPlayer->show();
+    m_compactPlayer->raise();
+}
+
+void MainWindow::embedExtraPictureForCurrentTrack() {
+    if (m_queueIndex < 0 || m_queueIndex >= m_queue.size()) {
+        QMessageBox::information(this, "Embed Extra Picture", "Start playing a track first to embed additional artwork.");
+        return;
+    }
+    const Track& cur = m_queue[m_queueIndex];
+    const QString file = QFileDialog::getOpenFileName(
+        this, QString("Add Extra Artwork to %1").arg(cur.title),
+        QString(), "Images (*.jpg *.jpeg *.png *.webp)");
+    if (file.isEmpty()) return;
+
+    const QStringList types = {"Back Cover", "Leaflet / Booklet", "Disc / Media", "Artist"};
+    bool ok = false;
+    const QString picked = QInputDialog::getItem(this, "Picture Type", "Select artwork role:", types, 0, false, &ok);
+    if (!ok) return;
+    int picType = 4;
+    if (picked == "Leaflet / Booklet") picType = 5;
+    else if (picked == "Disc / Media") picType = 6;
+    else if (picked == "Artist") picType = 8;
+
+    QImage img(file);
+    if (img.isNull()) {
+        QMessageBox::warning(this, "Embed Extra Picture", "Could not read image file.");
+        return;
+    }
+    if (img.width() > 1000 || img.height() > 1000) {
+        img = img.scaled(1000, 1000, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    }
+    QByteArray bytes;
+    QBuffer buf(&bytes);
+    buf.open(QIODevice::WriteOnly);
+    img.save(&buf, "JPEG", 90);
+
+    if (appendEmbeddedArtwork(cur.path, bytes, picType)) {
+        m_embeddedArts = extractAllEmbeddedArtworks(cur.path);
+        if (m_artRotateTimer && m_rotateEmbeddedArt && m_embeddedArts.size() >= 2) {
+            m_artRotateTimer->start();
+        }
+        QMessageBox::information(this, "Embed Extra Picture",
+                                 QString("Embedded %1 into track (%2 total embedded pictures).")
+                                     .arg(picked)
+                                     .arg(m_embeddedArts.size()));
+    } else {
+        QMessageBox::warning(this, "Embed Extra Picture", "Could not embed artwork into this file format.");
+    }
+}
+
 void MainWindow::openLyricsEditor() {
     if (m_queueIndex < 0 || m_queueIndex >= m_queue.size()) {
         QMessageBox::information(this, "Lyrics Editor", "Start playing a track first to edit or sync its lyrics.");
@@ -4739,6 +4945,8 @@ void MainWindow::rebuildLibraryMenu() {
         if (m_scanStatusLabel) m_scanStatusLabel->setText("Checking missing artist pictures...");
         m_artistImageCache->fetchBatch(artists);
     });
+    connect(m_libraryMenu->addAction("Identify Tracks (AcoustID Fingerprint)..."), &QAction::triggered, this, [this]() { openAcoustIdDialog(); });
+    connect(m_libraryMenu->addAction("Track Highlighting Rules..."), &QAction::triggered, this, &MainWindow::openHighlightRulesDialog);
     connect(m_libraryMenu->addAction("Library Health & Duplicate Finder..."), &QAction::triggered, this, &MainWindow::openLibraryHealthDialog);
     connect(m_libraryMenu->addAction("Playlist Mixer..."), &QAction::triggered, this, &MainWindow::openPlaylistMixerDialog);
     connect(m_libraryMenu->addAction("Analyze BPM (Tempo)..."), &QAction::triggered, this, [this]() { openBpmAnalyzer(); });

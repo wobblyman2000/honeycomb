@@ -3,14 +3,101 @@
 #include <QDateTime>
 #include <QGridLayout>
 #include <QHBoxLayout>
+#include <QHash>
 #include <QHeaderView>
+#include <QPainter>
 #include <QPushButton>
 #include <QTabWidget>
 #include <QVBoxLayout>
+#include <algorithm>
 
 namespace honeycomb {
 
 namespace {
+
+class BarChartWidget : public QWidget {
+public:
+    explicit BarChartWidget(const QString& title, const QColor& barColor, QWidget* parent = nullptr)
+        : QWidget(parent), m_title(title), m_barColor(barColor) {
+        setMinimumHeight(200);
+    }
+
+    void setItems(const QVector<QPair<QString, int>>& items, int totalCount) {
+        m_items = items;
+        m_total = qMax(1, totalCount);
+        update();
+    }
+
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        p.fillRect(rect(), QColor("#181a22"));
+        p.setPen(QColor("#2b2f3f"));
+        p.drawRoundedRect(rect().adjusted(0, 0, -1, -1), 6, 6);
+
+        p.setPen(QColor("#e8ebf4"));
+        QFont tf = font();
+        tf.setBold(true);
+        tf.setPointSize(11);
+        p.setFont(tf);
+        p.drawText(QRect(12, 8, width() - 24, 22), Qt::AlignLeft | Qt::AlignVCenter, m_title);
+
+        if (m_items.isEmpty()) {
+            p.setPen(QColor("#8c92a4"));
+            QFont ef = font();
+            ef.setPointSize(10);
+            p.setFont(ef);
+            p.drawText(rect(), Qt::AlignCenter, "No data yet");
+            return;
+        }
+
+        int maxVal = 1;
+        for (const auto& it : m_items) maxVal = qMax(maxVal, it.second);
+
+        const int rows = qMin(m_items.size(), 9);
+        const int topY = 36;
+        const int rowH = qMax(18, (height() - topY - 10) / qMax(1, rows));
+        const int labelW = 115;
+        const int valW = 86;
+        const int barX = 12 + labelW + 6;
+        const int barMaxW = qMax(40, width() - barX - valW - 14);
+
+        QFont rf = font();
+        rf.setPointSize(9);
+        p.setFont(rf);
+
+        for (int i = 0; i < rows; ++i) {
+            const int y = topY + i * rowH;
+            const auto& it = m_items[i];
+
+            p.setPen(QColor("#c4c8d4"));
+            p.drawText(QRect(12, y, labelW, rowH), Qt::AlignRight | Qt::AlignVCenter,
+                       p.fontMetrics().elidedText(it.first, Qt::ElideRight, labelW));
+
+            const int bh = qMax(10, rowH - 8);
+            const int by = y + (rowH - bh) / 2;
+            p.setPen(Qt::NoPen);
+            p.setBrush(QColor("#232634"));
+            p.drawRoundedRect(barX, by, barMaxW, bh, 4, 4);
+
+            const int bw = qMax(4, static_cast<int>((static_cast<double>(it.second) / maxVal) * barMaxW));
+            p.setBrush(m_barColor);
+            p.drawRoundedRect(barX, by, bw, bh, 4, 4);
+
+            const double pct = (100.0 * it.second) / m_total;
+            p.setPen(QColor("#9aa0b4"));
+            p.drawText(QRect(barX + barMaxW + 6, y, valW, rowH), Qt::AlignLeft | Qt::AlignVCenter,
+                       QString("%1 (%2%)").arg(it.second).arg(pct, 0, 'f', 0));
+        }
+    }
+
+private:
+    QString m_title;
+    QColor m_barColor;
+    QVector<QPair<QString, int>> m_items;
+    int m_total = 1;
+};
 
 QString formatHoursMins(int64_t ms) {
     const int64_t totalMins = ms / 60000;
@@ -145,10 +232,61 @@ StatsHistoryPage::StatsHistoryPage(Database* db, QWidget* parent)
     histLay->addWidget(m_historyTable, 1);
     tabs->addTab(histTab, "Play History");
 
+    // Tab 3: Visual Library Breakdown Charts
+    auto* vizTab = new QWidget(tabs);
+    auto* vizGrid = new QGridLayout(vizTab);
+    vizGrid->setContentsMargins(6, 8, 6, 6);
+    vizGrid->setSpacing(10);
+    m_formatChart = new BarChartWidget("Audio Formats", QColor("#4dd0e1"), vizTab);
+    m_bitrateChart = new BarChartWidget("Audio Quality / Bitrate", QColor("#81c784"), vizTab);
+    m_decadeChart = new BarChartWidget("Decades", QColor("#f5a623"), vizTab);
+    m_genreChart = new BarChartWidget("Top Genres (Tracks)", QColor("#c792ea"), vizTab);
+    vizGrid->addWidget(m_formatChart, 0, 0);
+    vizGrid->addWidget(m_bitrateChart, 0, 1);
+    vizGrid->addWidget(m_decadeChart, 1, 0);
+    vizGrid->addWidget(m_genreChart, 1, 1);
+    tabs->addTab(vizTab, "Library Charts");
+
+    // Tab 4: Forgotten Gems (4★-5★ tracks not played in 6+ months)
+    auto* gemsTab = new QWidget(tabs);
+    auto* gemsLay = new QVBoxLayout(gemsTab);
+    gemsLay->setContentsMargins(6, 8, 6, 6);
+    gemsLay->setSpacing(6);
+    auto* gemsHdr = new QHBoxLayout();
+    auto* gemsInfo = new QLabel("High-rated tracks (4★–5★) you haven't played in 6+ months:", gemsTab);
+    gemsInfo->setStyleSheet("color: #9aa0b4; font-size: 12px;");
+    auto* playGemsBtn = new QPushButton("▶ Play Forgotten Gems", gemsTab);
+    gemsHdr->addWidget(gemsInfo, 1);
+    gemsHdr->addWidget(playGemsBtn);
+    gemsLay->addLayout(gemsHdr);
+
+    m_forgottenTable = new QTableWidget(0, 5, gemsTab);
+    m_forgottenTable->setHorizontalHeaderLabels({"Title", "Artist", "Album", "Rating", "Last Played"});
+    m_forgottenTable->verticalHeader()->setVisible(false);
+    m_forgottenTable->setSelectionBehavior(QAbstractItemView::SelectRows);
+    m_forgottenTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_forgottenTable->setShowGrid(false);
+    m_forgottenTable->setAlternatingRowColors(true);
+    m_forgottenTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+    m_forgottenTable->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
+    m_forgottenTable->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
+    m_forgottenTable->horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
+    m_forgottenTable->horizontalHeader()->setSectionResizeMode(4, QHeaderView::ResizeToContents);
+    gemsLay->addWidget(m_forgottenTable, 1);
+    tabs->addTab(gemsTab, "Forgotten Gems");
+
     root->addWidget(tabs, 1);
 
     connect(m_periodCombo, &QComboBox::currentIndexChanged, this, [this](int) { refresh(); });
     connect(refreshBtn, &QPushButton::clicked, this, &StatsHistoryPage::refresh);
+    connect(playGemsBtn, &QPushButton::clicked, this, [this]() {
+        if (!m_forgottenGems.isEmpty()) emit playTracksRequested(m_forgottenGems, 0);
+    });
+    connect(m_forgottenTable, &QTableWidget::cellDoubleClicked, this, [this](int row, int) {
+        if (row >= 0 && row < m_forgottenGems.size()) {
+            emit playTracksRequested(m_forgottenGems, row);
+        }
+    });
 
     connect(m_topArtistsTable, &QTableWidget::cellDoubleClicked, this, [this](int row, int) {
         if (auto* it = m_topArtistsTable->item(row, 1)) emit findArtistRequested(it->text());
@@ -212,6 +350,76 @@ void StatsHistoryPage::refresh() {
         m_historyTable->setItem(i, 2, new QTableWidgetItem(e.track.artist));
         m_historyTable->setItem(i, 3, new QTableWidgetItem(e.track.album));
         m_historyTable->setItem(i, 4, new QTableWidgetItem(formatTrackMs(e.track.durationMs)));
+    }
+
+    // Visual breakdown charts & Forgotten Gems
+    const QVector<Track> allTracks = m_db->queryTracks(RuleGroup{}, QString(), SortOrder::AlbumArtistYear);
+    QHash<QString, int> fmtCounts, brCounts, decCounts, genCounts;
+    m_forgottenGems.clear();
+    const int64_t sixMonthsAgo = QDateTime::currentSecsSinceEpoch() - int64_t(180) * 86400;
+
+    for (const Track& t : allTracks) {
+        const QString fmt = t.format.isEmpty() ? "Unknown" : t.format.toUpper();
+        ++fmtCounts[fmt];
+
+        if (fmt == "FLAC" || fmt == "WAV" || fmt == "ALAC" || fmt == "APE" || fmt == "WV") {
+            ++brCounts["Lossless"];
+        } else if (t.bitrate >= 300) {
+            ++brCounts["320 kbps"];
+        } else if (t.bitrate >= 192) {
+            ++brCounts["192–256 kbps"];
+        } else if (t.bitrate > 0) {
+            ++brCounts["< 192 kbps"];
+        } else {
+            ++brCounts["Unknown"];
+        }
+
+        if (t.year >= 1900 && t.year <= 2099) {
+            ++decCounts[QString("%1s").arg((t.year / 10) * 10)];
+        } else {
+            ++decCounts["Unknown"];
+        }
+
+        for (const QString& part : t.genre.split(';', Qt::SkipEmptyParts)) {
+            const QString g = part.trimmed();
+            if (!g.isEmpty()) ++genCounts[g];
+        }
+
+        if (t.rating >= 8 && (t.lastPlayed == 0 || t.lastPlayed < sixMonthsAgo)) {
+            m_forgottenGems.append(t);
+        }
+    }
+
+    auto toSortedPairs = [](const QHash<QString, int>& map) {
+        QVector<QPair<QString, int>> out;
+        out.reserve(map.size());
+        for (auto it = map.begin(); it != map.end(); ++it) out.append({it.key(), it.value()});
+        std::sort(out.begin(), out.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+        return out;
+    };
+
+    const int n = qMax(1, allTracks.size());
+    if (auto* c = static_cast<BarChartWidget*>(m_formatChart)) c->setItems(toSortedPairs(fmtCounts), n);
+    if (auto* c = static_cast<BarChartWidget*>(m_bitrateChart)) c->setItems(toSortedPairs(brCounts), n);
+    if (auto* c = static_cast<BarChartWidget*>(m_decadeChart)) c->setItems(toSortedPairs(decCounts), n);
+    if (auto* c = static_cast<BarChartWidget*>(m_genreChart)) c->setItems(toSortedPairs(genCounts), n);
+
+    std::sort(m_forgottenGems.begin(), m_forgottenGems.end(), [](const Track& a, const Track& b) {
+        if (a.rating != b.rating) return a.rating > b.rating;
+        return a.lastPlayed < b.lastPlayed;
+    });
+    if (m_forgottenGems.size() > 150) m_forgottenGems.resize(150);
+
+    m_forgottenTable->setRowCount(0);
+    for (int i = 0; i < m_forgottenGems.size(); ++i) {
+        const Track& t = m_forgottenGems[i];
+        m_forgottenTable->insertRow(i);
+        m_forgottenTable->setItem(i, 0, new QTableWidgetItem(t.title));
+        m_forgottenTable->setItem(i, 1, new QTableWidgetItem(t.artist));
+        m_forgottenTable->setItem(i, 2, new QTableWidgetItem(t.album));
+        m_forgottenTable->setItem(i, 3, new QTableWidgetItem(formatStarRating(t.rating)));
+        m_forgottenTable->setItem(i, 4, new QTableWidgetItem(
+            t.lastPlayed > 0 ? QDateTime::fromSecsSinceEpoch(t.lastPlayed).toString("yyyy-MM-dd") : "Never"));
     }
 }
 

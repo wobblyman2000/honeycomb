@@ -109,6 +109,13 @@ ThumbnailBrowser::ThumbnailBrowser(ArtCache* artCache, QWidget* parent)
     });
     connect(m_clearBtn, &QPushButton::clicked, this, &ThumbnailBrowser::clearSelection);
     connect(manageTagsBtn, &QPushButton::clicked, this, &ThumbnailBrowser::manageTagsRequested);
+    m_hydrateTimer = new QTimer(this);
+    m_hydrateTimer->setInterval(16);
+    connect(m_hydrateTimer, &QTimer::timeout, this, &ThumbnailBrowser::hydrateNextBatch);
+    if (m_artCache) {
+        connect(m_artCache, &ArtCache::artworkLoaded, this, &ThumbnailBrowser::onArtworkLoaded);
+    }
+
     connect(m_tileList, &QListWidget::currentRowChanged, this, [this](int row) {
         if (row <= 0 || !m_tileList->item(row)) {
             m_selectedValue.clear();
@@ -301,9 +308,15 @@ void ThumbnailBrowser::rebuildTiles() {
         return a.label.compare(b.label, Qt::CaseInsensitive) < 0;
     });
 
+    if (m_hydrateTimer) m_hydrateTimer->stop();
+    m_hydrateIndex = 1;
+    m_autoFetchQueued = 0;
+
+    m_tileList->setUpdatesEnabled(false);
     m_tileList->blockSignals(true);
     m_tileList->clear();
 
+    const QIcon defaultPlaceholder(makeBadgeThumb("...", m_thumbPx));
     auto* allItem = new QListWidgetItem(
         QIcon(makeBadgeThumb("ALL", m_thumbPx)),
         QString("All\n(%1)").arg(m_tracks.size()));
@@ -311,34 +324,14 @@ void ThumbnailBrowser::rebuildTiles() {
     m_tileList->addItem(allItem);
 
     int restoreRow = 0;
-    int autoFetchQueued = 0;
     for (int i = 0; i < sorted.size(); ++i) {
         const auto& g = sorted[i];
-        QPixmap px;
-        if (isArtistCat && m_artistImageCache) {
-            QPixmap artistPx = m_artistImageCache->getArtistImage(g.label, g.sampleTrackPath);
-            if (!artistPx.isNull()) {
-                px = ArtistImageCache::makeCircularPixmap(artistPx, m_thumbPx);
-            } else if (autoFetchQueued < 40) {
-                ++autoFetchQueued;
-                m_artistImageCache->requestArtistImage(g.label, g.sampleTrackPath);
-            }
-        }
-        if (px.isNull() && !g.artHash.isEmpty() && m_artCache) {
-            QPixmap art = m_artCache->getFullArtwork(g.artHash, m_thumbPx);
-            if (!art.isNull()) {
-                px = isArtistCat
-                    ? ArtistImageCache::makeCircularPixmap(art, m_thumbPx)
-                    : art.scaled(m_thumbPx, m_thumbPx, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
-            }
-        }
-        if (px.isNull()) {
-            px = makeBadgeThumb(g.label, m_thumbPx);
-        }
         auto* item = new QListWidgetItem(
-            QIcon(px),
+            defaultPlaceholder,
             QString("%1\n(%2)").arg(g.label).arg(g.count));
         item->setData(Qt::UserRole, g.label);
+        item->setData(Qt::UserRole + 1, g.artHash);
+        item->setData(Qt::UserRole + 2, g.sampleTrackPath);
         item->setToolTip(QString("%1 — %2 track(s)%3")
                              .arg(g.label)
                              .arg(g.count)
@@ -356,6 +349,79 @@ void ThumbnailBrowser::rebuildTiles() {
         m_clearBtn->setEnabled(false);
     }
     m_tileList->blockSignals(false);
+    m_tileList->setUpdatesEnabled(true);
+
+    if (m_tileList->count() > 1 && m_hydrateTimer) {
+        m_hydrateTimer->start();
+    }
+}
+
+void ThumbnailBrowser::hydrateNextBatch() {
+    if (!m_tileList || m_hydrateIndex >= m_tileList->count()) {
+        if (m_hydrateTimer) m_hydrateTimer->stop();
+        return;
+    }
+
+    const bool isArtistCat = (m_selectedCategory == "artist" || m_selectedCategory == "albumArtist");
+    static constexpr int kBatchSize = 12;
+    const int end = qMin(m_tileList->count(), m_hydrateIndex + kBatchSize);
+
+    for (int i = m_hydrateIndex; i < end; ++i) {
+        QListWidgetItem* item = m_tileList->item(i);
+        if (!item) continue;
+        const QString label = item->data(Qt::UserRole).toString();
+        const QString artHash = item->data(Qt::UserRole + 1).toString();
+        const QString samplePath = item->data(Qt::UserRole + 2).toString();
+
+        QPixmap px;
+        if (isArtistCat && m_artistImageCache) {
+            QPixmap artistPx = m_artistImageCache->getArtistImage(label, samplePath);
+            if (!artistPx.isNull()) {
+                px = ArtistImageCache::makeCircularPixmap(artistPx, m_thumbPx);
+            } else if (m_autoFetchQueued < 30) {
+                ++m_autoFetchQueued;
+                m_artistImageCache->requestArtistImage(label, samplePath);
+            }
+        }
+        if (px.isNull() && !artHash.isEmpty() && m_artCache) {
+            // Asynchronous non-blocking fetch; returns cached pixmap or lightweight placeholder
+            QPixmap art = m_artCache->getArtwork(artHash, m_thumbPx);
+            if (!art.isNull()) {
+                px = isArtistCat
+                    ? ArtistImageCache::makeCircularPixmap(art, m_thumbPx)
+                    : art;
+            }
+        }
+        if (px.isNull()) {
+            px = makeBadgeThumb(label, m_thumbPx);
+        }
+        item->setIcon(QIcon(px));
+    }
+
+    m_hydrateIndex = end;
+    if (m_hydrateIndex >= m_tileList->count() && m_hydrateTimer) {
+        m_hydrateTimer->stop();
+    }
+}
+
+void ThumbnailBrowser::onArtworkLoaded(const QString& artHash, int sizePx) {
+    if (sizePx != m_thumbPx || artHash.isEmpty() || !m_artCache) return;
+    const bool isArtistCat = (m_selectedCategory == "artist" || m_selectedCategory == "albumArtist");
+    const QPixmap art = m_artCache->getArtwork(artHash, m_thumbPx);
+    if (art.isNull()) return;
+    const QIcon icon(isArtistCat ? ArtistImageCache::makeCircularPixmap(art, m_thumbPx) : art);
+
+    for (int i = 1; i < m_tileList->count(); ++i) {
+        QListWidgetItem* item = m_tileList->item(i);
+        if (!item) continue;
+        if (item->data(Qt::UserRole + 1).toString() != artHash) continue;
+        // Don't overwrite an already-loaded artist picture with album art
+        if (isArtistCat && m_artistImageCache &&
+            m_artistImageCache->hasCachedImage(item->data(Qt::UserRole).toString())) {
+            continue;
+        }
+        item->setIcon(icon);
+    }
 }
 
 void ThumbnailBrowser::updateArtistTile(const QString& artistName, const QPixmap& px) {

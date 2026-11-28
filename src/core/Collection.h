@@ -9,7 +9,8 @@ namespace honeycomb {
 enum class ViewMode {
     AlbumCovers,
     AlbumAndTracks,
-    TracksTable
+    TracksTable,
+    Artists
 };
 
 enum class SortOrder {

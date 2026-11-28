@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(Honeycomb VERSION 2.1.0 LANGUAGES CXX)
+project(Honeycomb VERSION 2.2.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -21,6 +21,8 @@ add_executable(honeycomb
     src/core/FilterRule.cpp
     src/core/CustomTagsManager.h
     src/core/CustomTagsManager.cpp
+    src/core/EmbeddedArtHelper.h
+    src/core/EmbeddedArtHelper.cpp
     src/db/Database.cpp
     src/scanner/LibraryScanner.cpp
     src/audio/AudioEngine.cpp
@@ -61,9 +63,17 @@ add_executable(honeycomb
     src/ui/TheaterWindow.cpp
     src/ui/MiniPlayerWindow.h
     src/ui/MiniPlayerWindow.cpp
+    src/ui/CompactPlayerWindow.h
+    src/ui/CompactPlayerWindow.cpp
     src/ui/AlbumGridView.cpp
     src/ui/AlbumTracksView.cpp
     src/ui/TrackTableView.cpp
+    src/ui/ArtistsView.h
+    src/ui/ArtistsView.cpp
+    src/ui/AcoustIdDialog.h
+    src/ui/AcoustIdDialog.cpp
+    src/ui/HighlightRulesDialog.h
+    src/ui/HighlightRulesDialog.cpp
     src/ui/RuleBuilderDialog.cpp
     src/ui/AutoDjDialog.h
     src/ui/AutoDjDialog.cpp

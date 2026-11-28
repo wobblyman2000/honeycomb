@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/Track.h"
+#include "ui/HighlightRulesDialog.h"
 
 #include <QAbstractTableModel>
 #include <QTableView>
@@ -14,6 +15,7 @@ public:
     explicit TrackTableModel(QObject* parent = nullptr);
 
     void setTracks(const QVector<Track>& tracks);
+    void reloadHighlightRules();
     const QVector<Track>& tracks() const { return m_tracks; }
 
     int rowCount(const QModelIndex& parent = QModelIndex()) const override;
@@ -27,6 +29,7 @@ public:
 
 private:
     QVector<Track> m_tracks;
+    QVector<HighlightRule> m_highlightRules;
 };
 
 class TrackTableView : public QTableView {
@@ -35,6 +38,7 @@ public:
     explicit TrackTableView(QWidget* parent = nullptr);
 
     void setTracks(const QVector<Track>& tracks);
+    void reloadHighlightRules();
     void updateTrackRating(int64_t trackId, int rating);
     void setAvailablePlaylists(const QVector<QPair<QString, QString>>& playlists) { m_playlists = playlists; }
     void setActiveStaticPlaylistId(const QString& playlistId) { m_activePlaylistId = playlistId; }
@@ -50,6 +54,7 @@ signals:
     void findTrackRequested(const QString& title);
     void editTagsRequested(const QVector<honeycomb::Track>& tracks);
     void autoTagTracksRequested(const QVector<honeycomb::Track>& tracks);
+    void identifyTracksRequested(const QVector<honeycomb::Track>& tracks);
     void autoTagFromFilenameRequested(const QVector<honeycomb::Track>& tracks);
     void batchTagToolsRequested(const QVector<honeycomb::Track>& tracks);
     void setCustomTagRequested(const QVector<honeycomb::Track>& tracks);

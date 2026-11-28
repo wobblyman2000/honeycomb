@@ -63,6 +63,13 @@ EqualizerDialog::EqualizerDialog(AudioEngine* audio, QWidget* parent)
     topRow->addWidget(resetBtn);
     root->addLayout(topRow);
 
+    m_autoGenreCheck = new QCheckBox("Auto-load matching EQ preset by Track Genre (e.g. Rock, Jazz, Classical, Electronic, Pop, Acoustic, or custom genre preset)", this);
+    m_autoGenreCheck->setChecked(s.value("eq/autoByGenre", false).toBool());
+    connect(m_autoGenreCheck, &QCheckBox::toggled, this, [](bool on) {
+        QSettings("Honeycomb", "Honeycomb").setValue("eq/autoByGenre", on);
+    });
+    root->addWidget(m_autoGenreCheck);
+
     auto* slidersRow = new QHBoxLayout();
     slidersRow->setSpacing(8);
 
@@ -187,6 +194,65 @@ void EqualizerDialog::applySavedEqualizer(AudioEngine* audio) {
         bands[i] = parts[i].toDouble();
     }
     audio->setEqualizer(enabled, preamp, bands);
+}
+
+QString EqualizerDialog::applyPresetForGenre(AudioEngine* audio, const QString& trackGenre) {
+    if (!audio || trackGenre.trimmed().isEmpty()) return {};
+    QSettings s("Honeycomb", "Honeycomb");
+    if (!s.value("eq/autoByGenre", false).toBool()) return {};
+
+    // Split multi-value genres ("Rock; Classic Rock")
+    QStringList genres;
+    for (const QString& part : trackGenre.split(';', Qt::SkipEmptyParts)) {
+        const QString g = part.trimmed();
+        if (!g.isEmpty()) genres.append(g);
+    }
+    if (genres.isEmpty()) return {};
+
+    const double preamp = s.value("eq/preamp", 0.0).toDouble();
+
+    // 1. Check custom user presets first (exact or substring match)
+    s.beginGroup("eq/customPresets");
+    const QStringList customKeys = s.childKeys();
+    for (const QString& g : genres) {
+        for (const QString& key : customKeys) {
+            if (g.compare(key, Qt::CaseInsensitive) == 0 || g.contains(key, Qt::CaseInsensitive)) {
+                const QStringList parts = s.value(key).toStringList();
+                QVector<double> bands(10, 0.0);
+                for (int i = 0; i < 10 && i < parts.size(); ++i) bands[i] = parts[i].toDouble();
+                s.endGroup();
+                audio->setEqualizer(true, preamp, bands);
+                return key;
+            }
+        }
+    }
+    s.endGroup();
+
+    // 2. Check built-in presets (handles e.g. "Hard Rock" -> "Rock", "Smooth Jazz" -> "Jazz", "Synthpop" -> "Pop")
+    const auto& presets = builtInPresets();
+    for (const QString& g : genres) {
+        const QString gl = g.toLower();
+        for (auto it = presets.begin(); it != presets.end(); ++it) {
+            if (it.key() == "Flat" || it.key() == "Loudness" || it.key() == "Bass Boost") continue;
+            if (gl.contains(it.key().toLower())) {
+                audio->setEqualizer(true, preamp, it.value());
+                return it.key();
+            }
+        }
+        if (gl.contains("hip-hop") || gl.contains("hip hop") || gl.contains("rap") || gl.contains("edm") || gl.contains("dance") || gl.contains("house")) {
+            audio->setEqualizer(true, preamp, presets.value("Bass Boost"));
+            return "Bass Boost";
+        }
+        if (gl.contains("metal") || gl.contains("punk") || gl.contains("grunge") || gl.contains("alt")) {
+            audio->setEqualizer(true, preamp, presets.value("Rock"));
+            return "Rock";
+        }
+        if (gl.contains("folk") || gl.contains("country") || gl.contains("unplugged")) {
+            audio->setEqualizer(true, preamp, presets.value("Acoustic"));
+            return "Acoustic";
+        }
+    }
+    return {};
 }
 
 } // namespace honeycomb
