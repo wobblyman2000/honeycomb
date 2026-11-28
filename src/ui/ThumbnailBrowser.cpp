@@ -1,6 +1,8 @@
 #include "ThumbnailBrowser.h"
 
+#include <QDateTime>
 #include <QFileDialog>
+#include <QFileInfo>
 #include <QHBoxLayout>
 #include <QHash>
 #include <QLabel>
@@ -153,13 +155,19 @@ void ThumbnailBrowser::reloadCategories() {
     m_categoryCombo->clear();
     m_categoryCombo->addItem("Album Artist", "albumArtist");
     m_categoryCombo->addItem("Artist", "artist");
-    m_categoryCombo->addItem("Decade", "decade");
+    m_categoryCombo->addItem("Album", "album");
     m_categoryCombo->addItem("Genre", "genre");
+    m_categoryCombo->addItem("Decade", "decade");
     m_categoryCombo->addItem("Year", "year");
     m_categoryCombo->addItem("Album Type", "albumType");
+    m_categoryCombo->addItem("Folder", "folder");
     m_categoryCombo->addItem("Format", "format");
+    m_categoryCombo->addItem("Bitrate / Quality", "bitrate");
     m_categoryCombo->addItem("Rating", "rating");
     m_categoryCombo->addItem("Mood", "mood");
+    m_categoryCombo->addItem("BPM / Tempo", "bpm");
+    m_categoryCombo->addItem("Play Status", "playStatus");
+    m_categoryCombo->addItem("Date Added (Month)", "dateAdded");
 
     for (const auto& c : customDefs) {
         m_categoryCombo->addItem(QString("Custom: %1").arg(c.name), QString("custom:%1").arg(c.name));
@@ -224,6 +232,39 @@ QString ThumbnailBrowser::activeFilterSummary() const {
 }
 
 QStringList ThumbnailBrowser::valuesForTrack(const Track& t, const QString& categoryKey) const {
+    if (categoryKey == "album") {
+        return {t.album.trimmed().isEmpty() ? "Unknown Album" : t.album.trimmed()};
+    }
+    if (categoryKey == "folder") {
+        const QString dir = QFileInfo(t.path).dir().dirName();
+        return {dir.isEmpty() ? "(Root)" : dir};
+    }
+    if (categoryKey == "bitrate") {
+        const QString fmt = t.format.toUpper();
+        if (fmt == "FLAC" || fmt == "WAV" || fmt == "ALAC" || fmt == "APE" || fmt == "WV") {
+            return {"Lossless"};
+        }
+        if (t.bitrate >= 300) return {"320 kbps"};
+        if (t.bitrate >= 192) return {"192–256 kbps"};
+        if (t.bitrate > 0) return {"< 192 kbps"};
+        return {"Unknown Bitrate"};
+    }
+    if (categoryKey == "bpm") {
+        if (t.bpm <= 0) return {"Unanalyzed"};
+        if (t.bpm < 90) return {"Slow (< 90 BPM)"};
+        if (t.bpm < 120) return {"Medium (90–119 BPM)"};
+        if (t.bpm < 140) return {"Upbeat (120–139 BPM)"};
+        return {"Fast (140+ BPM)"};
+    }
+    if (categoryKey == "playStatus") {
+        if (t.playCount <= 0) return {"Never Played"};
+        if (t.playCount >= 5) return {"Most Played (5+)"};
+        return {"Played (1–4)"};
+    }
+    if (categoryKey == "dateAdded") {
+        if (t.dateAdded <= 0) return {"Unknown Date"};
+        return {QDateTime::fromSecsSinceEpoch(t.dateAdded).toString("yyyy-MM")};
+    }
     if (categoryKey == "decade") {
         if (t.year >= 1900 && t.year <= 2099) {
             return {QString("%1s").arg((t.year / 10) * 10)};

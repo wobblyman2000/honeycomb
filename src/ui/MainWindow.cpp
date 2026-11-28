@@ -897,6 +897,8 @@ void MainWindow::setupUi() {
     m_albumDrawer = new QWidget(centerSplitter);
     m_albumDrawer->setVisible(false);
     m_albumDrawer->setMinimumHeight(220);
+    m_albumDrawer->setMinimumWidth(0);
+    m_albumDrawer->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     m_albumDrawer->setStyleSheet("QWidget#albumDrawer { background: #181a22; border-top: 2px solid #f5a623; }");
     m_albumDrawer->setObjectName("albumDrawer");
     m_drawerOuterLayout = new QHBoxLayout(m_albumDrawer);
@@ -904,6 +906,8 @@ void MainWindow::setupUi() {
     m_drawerOuterLayout->setSpacing(12);
 
     m_drawerContentPane = new QWidget(m_albumDrawer);
+    m_drawerContentPane->setMinimumWidth(0);
+    m_drawerContentPane->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     auto* drawerLeft = new QVBoxLayout(m_drawerContentPane);
     drawerLeft->setContentsMargins(0, 0, 0, 0);
     drawerLeft->setSpacing(6);
@@ -915,8 +919,12 @@ void MainWindow::setupUi() {
 
     auto* dText = new QVBoxLayout();
     m_drawerTitle = new QLabel("", m_drawerContentPane);
+    m_drawerTitle->setMinimumWidth(0);
+    m_drawerTitle->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     m_drawerTitle->setStyleSheet("font-size: 15px; font-weight: 700;");
     m_drawerSub = new QLabel("", m_drawerContentPane);
+    m_drawerSub->setMinimumWidth(0);
+    m_drawerSub->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     m_drawerSub->setStyleSheet("color: #9aa0b0; font-size: 12px;");
     dText->addWidget(m_drawerTitle);
     dText->addWidget(m_drawerSub);
@@ -2783,10 +2791,19 @@ void MainWindow::refreshCurrentView(bool resetColumnBrowser) {
 QVector<Track> MainWindow::queryTracksForAlbum(const Collection& active, const Album& album) const {
     const RuleGroup rules = effectiveRules(active);
     const QString search = m_searchEdit ? m_searchEdit->text() : QString();
-    if (!album.folderPath.isEmpty()) {
-        return m_db.queryTracksInFolder(rules, search, album.folderPath);
+    QVector<Track> tracks = !album.folderPath.isEmpty()
+        ? m_db.queryTracksInFolder(rules, search, album.folderPath)
+        : m_db.queryTracks(rules, search, SortOrder::AlbumArtistYear, album.album, album.albumArtist);
+
+    if (m_thumbBrowser && m_thumbBrowser->isVisible() && m_thumbBrowser->hasActiveFilter()) {
+        QVector<Track> filtered;
+        filtered.reserve(tracks.size());
+        for (const Track& t : tracks) {
+            if (m_thumbBrowser->matchesTrack(t)) filtered.append(t);
+        }
+        return filtered;
     }
-    return m_db.queryTracks(rules, search, SortOrder::AlbumArtistYear, album.album, album.albumArtist);
+    return tracks;
 }
 
 void MainWindow::groupTracksAsSinglesChart(const QVector<Track>& tracks) {
@@ -2867,9 +2884,12 @@ void MainWindow::openAlbumDrawer(const Album& album) {
 
     m_drawerArt->setPixmap(m_artCache->getFullArtwork(album.artHash, 180));
     m_drawerTitle->setText(album.album);
+    m_drawerTitle->setToolTip(album.album);
     const QString discStr = album.discCount > 1 ? QString("  •  %1 discs").arg(album.discCount) : "";
     const QString yearStr = album.year > 0 ? QString("  •  %1").arg(album.year) : "";
-    m_drawerSub->setText(QString("%1  •  %2 tracks%3%4").arg(album.albumArtist).arg(m_drawerTracks.size()).arg(discStr, yearStr));
+    const QString subTxt = QString("%1  •  %2 tracks%3%4").arg(album.albumArtist).arg(m_drawerTracks.size()).arg(discStr, yearStr);
+    m_drawerSub->setText(subTxt);
+    m_drawerSub->setToolTip(subTxt);
 
     qint64 totalBytes = 0;
     qint64 totalMs = 0;
