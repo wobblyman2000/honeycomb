@@ -238,7 +238,29 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
         if (m_miniPlayer) m_miniPlayer->setPlaybackState(st);
         if (m_compactPlayer) m_compactPlayer->setPlaying(st == AudioEngine::State::Playing);
         if (m_spectrum) m_spectrum->setPlaying(st == AudioEngine::State::Playing);
+        if (m_autoTheaterTimer) {
+            if (st == AudioEngine::State::Playing && m_autoTheaterMode && !m_autoTheaterDismissedForTrack) {
+                if (!(m_theater && m_theater->isVisible())) {
+                    m_autoTheaterTimer->start(qMax(5, m_autoTheaterSeconds) * 1000);
+                }
+            } else {
+                m_autoTheaterTimer->stop();
+            }
+        }
     };
+
+    m_autoTheaterTimer = new QTimer(this);
+    m_autoTheaterTimer->setSingleShot(true);
+    connect(m_autoTheaterTimer, &QTimer::timeout, this, [this]() {
+        if (!m_autoTheaterMode || m_autoTheaterDismissedForTrack) return;
+        if (activePlaybackState() != AudioEngine::State::Playing) return;
+        if ((m_theater && m_theater->isVisible()) ||
+            (m_miniPlayer && m_miniPlayer->isVisible()) ||
+            (m_compactPlayer && m_compactPlayer->isVisible())) {
+            return;
+        }
+        enterTheaterMode();
+    });
 
     m_rotateEmbeddedArt = QSettings("Honeycomb", "Honeycomb").value("ui/rotateEmbeddedArt", true).toBool();
     m_artRotateTimer = new QTimer(this);
@@ -973,6 +995,7 @@ void MainWindow::setupUi() {
 
     // --- RIGHT SIDEBAR (NOW PLAYING + QUEUE) ---
     m_rightPane = new QWidget(mainSplitter);
+    m_rightPane->setObjectName("rightPane");
     m_rightPane->setMinimumWidth(260);
     m_rightPane->setMaximumWidth(360);
     auto* rightLayout = new QVBoxLayout(m_rightPane);
@@ -1025,9 +1048,8 @@ void MainWindow::setupUi() {
     m_autoDjBtn->setCheckable(true);
     m_autoDjBtn->setContextMenuPolicy(Qt::CustomContextMenu);
     m_autoDjBtn->setToolTip("Toggle Auto-DJ (right-click or click ⚙ to configure rules)");
-    auto* autoDjSettingsBtn = new QPushButton("⚙", queueTab);
-    autoDjSettingsBtn->setFixedWidth(28);
-    autoDjSettingsBtn->setToolTip("Auto-DJ Settings & Rules...");
+    auto* autoDjSettingsBtn = new QPushButton("Filter...", queueTab);
+    autoDjSettingsBtn->setToolTip("Configure Auto-DJ Filter Rules (Genre, Decade/Year, Rating, BPM) & fill queue immediately");
     connect(autoDjSettingsBtn, &QPushButton::clicked, this, &MainWindow::openAutoDjSettings);
     connect(m_autoDjBtn, &QPushButton::customContextMenuRequested, this, [this](const QPoint&) {
         openAutoDjSettings();
@@ -2882,7 +2904,10 @@ void MainWindow::openAlbumDrawer(const Album& album) {
         });
     }
 
-    m_drawerArt->setPixmap(m_artCache->getFullArtwork(album.artHash, 180));
+    const QPixmap drawerPm = m_artCache->getFullArtwork(album.artHash, 180);
+    m_drawerArt->setPixmap(drawerPm);
+    applyAdaptivePanelTint(m_albumDrawer, "albumDrawer", drawerPm,
+                           "QWidget#albumDrawer { background: #181a22; border-top: 2px solid #f5a623; }");
     m_drawerTitle->setText(album.album);
     m_drawerTitle->setToolTip(album.album);
     const QString discStr = album.discCount > 1 ? QString("  •  %1 discs").arg(album.discCount) : "";
@@ -3198,6 +3223,14 @@ void MainWindow::playTrackAtIndex(int index) {
     }
     m_queueIndex = index;
     const Track& t = m_queue[m_queueIndex];
+    m_autoTheaterDismissedForTrack = false;
+    if (m_autoTheaterTimer) {
+        if (m_autoTheaterMode && !(m_theater && m_theater->isVisible())) {
+            m_autoTheaterTimer->start(qMax(5, m_autoTheaterSeconds) * 1000);
+        } else {
+            m_autoTheaterTimer->stop();
+        }
+    }
     m_currentPosSec = 0.0;
     m_lastResumeSavedSec = 0.0;
     m_loopA = -1.0;
@@ -3292,7 +3325,13 @@ void MainWindow::openAutoDjSettings() {
         }
     }
 
-    AutoDjDialog dlg(m_autoDjConfig, &m_db, m_collections, m_activeCollectionId,
+    AutoDjConfig initialCfg = m_autoDjConfig;
+    if (initialCfg.customRules.conditions.isEmpty() &&
+        initialCfg.sourceMode == AutoDjConfig::SourceMode::ActiveCollection) {
+        initialCfg.sourceMode = AutoDjConfig::SourceMode::CustomRules;
+    }
+
+    AutoDjDialog dlg(initialCfg, &m_db, m_collections, m_activeCollectionId,
                      m_searchEdit->text(), effectiveRules(active), m_queue, m_queueIndex, this);
     if (dlg.exec() != QDialog::Accepted) return;
 
@@ -3442,7 +3481,9 @@ void MainWindow::playPrev() {
 }
 
 void MainWindow::updateNowPlayingPanel(const Track& t) {
-    m_npArtLabel->setPixmap(m_artCache->getFullArtwork(t.artHash, 260));
+    const QPixmap npArt = m_artCache->getFullArtwork(t.artHash, 260);
+    m_npArtLabel->setPixmap(npArt);
+    applyAdaptivePanelTint(m_rightPane, "rightPane", npArt, QString());
     m_npTitleLabel->setText(t.title);
     m_npArtistLabel->setText(t.artist);
     m_npAlbumLabel->setText(t.year > 0 ? QString("%1 (%2)").arg(t.album).arg(t.year) : t.album);
@@ -3583,6 +3624,8 @@ void MainWindow::enterTheaterMode() {
 }
 
 void MainWindow::exitTheaterMode() {
+    m_autoTheaterDismissedForTrack = true;
+    if (m_autoTheaterTimer) m_autoTheaterTimer->stop();
     if (m_theater) m_theater->hide();
     showNormal();
     raise();
@@ -3616,11 +3659,14 @@ void MainWindow::exitMiniPlayer() {
 
 void MainWindow::refreshQueueWidget() {
     m_queueList->clear();
+    m_queueList->setIconSize(m_showQueueArtwork ? QSize(34, 34) : QSize(0, 0));
+
+    QHash<QString, QIcon> iconCache;
     qint64 queuedMs = 0;
     for (int i = 0; i < m_queue.size(); ++i) {
         const Track& t = m_queue[i];
         queuedMs += t.durationMs;
-        const QString prefix = (i == m_queueIndex) ? "▶ " : "   ";
+        const QString prefix = (i == m_queueIndex) ? "▶ " : "";
         QString numStr;
         if (t.trackNumber > 0) {
             numStr = (t.discNumber > 1)
@@ -3630,6 +3676,16 @@ void MainWindow::refreshQueueWidget() {
             numStr = QString("%1. ").arg(i + 1, 2, 10, QChar('0'));
         }
         auto* item = new QListWidgetItem(prefix + numStr + t.title + " — " + t.artist);
+        if (m_showQueueArtwork && m_artCache && !t.artHash.isEmpty()) {
+            auto it = iconCache.find(t.artHash);
+            if (it == iconCache.end()) {
+                QPixmap px = m_artCache->getFullArtwork(t.artHash, 34);
+                it = iconCache.insert(t.artHash, px.isNull() ? QIcon() : QIcon(px));
+            }
+            if (!it.value().isNull()) {
+                item->setIcon(it.value());
+            }
+        }
         if (i == m_queueIndex) {
             item->setForeground(QColor("#f5a623"));
             QFont f = item->font();
@@ -4499,6 +4555,32 @@ void MainWindow::applyUiPreferences(const UiPreferences& prefs) {
     applyThumbBrowserOrientation(prefs.thumbBrowserVertical);
     applyDrawerArtSide(prefs.drawerArtSide);
 
+    m_showQueueArtwork = prefs.showQueueArtwork;
+    m_autoTheaterMode = prefs.autoTheaterMode;
+    m_autoTheaterSeconds = qBound(5, prefs.autoTheaterSeconds, 300);
+    m_adaptivePanelTint = prefs.adaptivePanelTint;
+
+    if (m_autoTheaterTimer) {
+        if (m_autoTheaterMode && activePlaybackState() == AudioEngine::State::Playing &&
+            !m_autoTheaterDismissedForTrack && !(m_theater && m_theater->isVisible())) {
+            m_autoTheaterTimer->start(m_autoTheaterSeconds * 1000);
+        } else if (!m_autoTheaterMode) {
+            m_autoTheaterTimer->stop();
+        }
+    }
+
+    refreshQueueWidget();
+
+    if (m_albumDrawer) {
+        const QPixmap pm = (m_drawerArt && !m_drawerArt->pixmap().isNull()) ? m_drawerArt->pixmap() : QPixmap();
+        applyAdaptivePanelTint(m_albumDrawer, "albumDrawer", pm,
+                               "QWidget#albumDrawer { background: #181a22; border-top: 2px solid #f5a623; }");
+    }
+    if (m_rightPane) {
+        const QPixmap pm = (m_npArtLabel && !m_npArtLabel->pixmap().isNull()) ? m_npArtLabel->pixmap() : QPixmap();
+        applyAdaptivePanelTint(m_rightPane, "rightPane", pm, QString());
+    }
+
     if (m_thumbBrowser && m_thumbBrowser->isVisible()) {
         m_thumbBrowser->refreshIcons();
     }
@@ -4512,6 +4594,73 @@ void MainWindow::applyUiPreferences(const UiPreferences& prefs) {
             }
         }
     }
+}
+
+void MainWindow::applyAdaptivePanelTint(QWidget* panel,
+                                        const QString& objectName,
+                                        const QPixmap& art,
+                                        const QString& defaultStyle) {
+    if (!panel) return;
+    if (!m_adaptivePanelTint || art.isNull()) {
+        panel->setStyleSheet(defaultStyle);
+        return;
+    }
+
+    const QImage img = art.toImage().scaled(16, 16, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
+                           .convertToFormat(QImage::Format_RGB32);
+    double rSum = 0.0, gSum = 0.0, bSum = 0.0, wSum = 0.0;
+    double rAll = 0.0, gAll = 0.0, bAll = 0.0;
+    const int totalPx = img.width() * img.height();
+
+    for (int y = 0; y < img.height(); ++y) {
+        const QRgb* line = reinterpret_cast<const QRgb*>(img.constScanLine(y));
+        for (int x = 0; x < img.width(); ++x) {
+            const QColor c(line[x]);
+            rAll += c.red();
+            gAll += c.green();
+            bAll += c.blue();
+            const int sat = c.saturation();
+            const int val = c.value();
+            if (val > 25 && val < 245 && sat > 35) {
+                const double w = (sat / 255.0) * (sat / 255.0);
+                rSum += c.red() * w;
+                gSum += c.green() * w;
+                bSum += c.blue() * w;
+                wSum += w;
+            }
+        }
+    }
+
+    int r = 24, g = 26, b = 34;
+    if (wSum > 0.05) {
+        r = qBound(0, static_cast<int>(rSum / wSum), 255);
+        g = qBound(0, static_cast<int>(gSum / wSum), 255);
+        b = qBound(0, static_cast<int>(bSum / wSum), 255);
+    } else if (totalPx > 0) {
+        r = qBound(0, static_cast<int>(rAll / totalPx), 255);
+        g = qBound(0, static_cast<int>(gAll / totalPx), 255);
+        b = qBound(0, static_cast<int>(bAll / totalPx), 255);
+    }
+
+    // Build a smooth, dark, high-contrast frosted tint matching the album cover's dominant color
+    const int topR = qBound(14, (r * 38 + 20 * 62) / 100, 120);
+    const int topG = qBound(16, (g * 38 + 22 * 62) / 100, 120);
+    const int topB = qBound(22, (b * 38 + 30 * 62) / 100, 130);
+    const int botR = qBound(12, (r * 16 + 18 * 84) / 100, 70);
+    const int botG = qBound(14, (g * 16 + 20 * 84) / 100, 70);
+    const int botB = qBound(20, (b * 16 + 28 * 84) / 100, 80);
+
+    const QString borderCss = (objectName == "albumDrawer")
+                                  ? QString("border-top: 2px solid rgb(%1,%2,%3);").arg(r).arg(g).arg(b)
+                                  : QString("border-left: 2px solid rgb(%1,%2,%3);").arg(r).arg(g).arg(b);
+
+    panel->setStyleSheet(
+        QString("QWidget#%1 { background: qlineargradient(x1:0, y1:0, x2:0, y2:1, "
+                "stop:0 rgb(%2,%3,%4), stop:1 rgb(%5,%6,%7)); %8 }")
+            .arg(objectName)
+            .arg(topR).arg(topG).arg(topB)
+            .arg(botR).arg(botG).arg(botB)
+            .arg(borderCss));
 }
 
 void MainWindow::applyThumbBrowserOrientation(bool vertical) {

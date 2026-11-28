@@ -146,6 +146,7 @@ private:
     void applyUiPreferences(const UiPreferences& prefs);
     void applyThumbBrowserOrientation(bool vertical);
     void applyDrawerArtSide(const QString& side);
+    void applyAdaptivePanelTint(QWidget* panel, const QString& objectName, const QPixmap& art, const QString& defaultStyle);
     void applyUiDensity(int rowHeightPx);
     void activateNowPlaying();
     void activateAudiobooks();
@@ -328,6 +329,12 @@ private:
     QVector<EmbeddedArtImage> m_embeddedArts;
     int m_embeddedArtIdx = 0;
     bool m_rotateEmbeddedArt = true;
+    bool m_showQueueArtwork = true;
+    bool m_autoTheaterMode = false;
+    int m_autoTheaterSeconds = 30;
+    bool m_autoTheaterDismissedForTrack = false;
+    QTimer* m_autoTheaterTimer = nullptr;
+    bool m_adaptivePanelTint = true;
 
     QWidget* m_alphaBar = nullptr;
     QString m_alphaFilter; // "", "#", or "A".."Z"

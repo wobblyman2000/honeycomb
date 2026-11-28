@@ -8,7 +8,7 @@
 int main(int argc, char* argv[]) {
     QApplication app(argc, argv);
     app.setApplicationName("Honeycomb");
-    app.setApplicationVersion("2.3.3");
+    app.setApplicationVersion("2.4.0");
     app.setOrganizationName("Honeycomb");
     app.setDesktopFileName("honeycomb");
     app.setWindowIcon(honeycomb::createHoneycombIcon());

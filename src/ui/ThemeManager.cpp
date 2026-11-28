@@ -30,6 +30,10 @@ UiPreferences ThemeManager::loadPreferences() {
     p.squareArtistPictures = s.value("ui/squareArtistPictures", true).toBool();
     p.squareAlbumCovers = s.value("ui/squareAlbumCovers", true).toBool();
     p.drawerArtSide = s.value("ui/drawerArtSide", "left").toString();
+    p.showQueueArtwork = s.value("ui/showQueueArtwork", true).toBool();
+    p.autoTheaterMode = s.value("ui/autoTheaterMode", false).toBool();
+    p.autoTheaterSeconds = qBound(5, s.value("ui/autoTheaterSeconds", 30).toInt(), 300);
+    p.adaptivePanelTint = s.value("ui/adaptivePanelTint", true).toBool();
     return p;
 }
 
@@ -48,6 +52,10 @@ void ThemeManager::savePreferences(const UiPreferences& p) {
     s.setValue("ui/squareArtistPictures", p.squareArtistPictures);
     s.setValue("ui/squareAlbumCovers", p.squareAlbumCovers);
     s.setValue("ui/drawerArtSide", p.drawerArtSide);
+    s.setValue("ui/showQueueArtwork", p.showQueueArtwork);
+    s.setValue("ui/autoTheaterMode", p.autoTheaterMode);
+    s.setValue("ui/autoTheaterSeconds", p.autoTheaterSeconds);
+    s.setValue("ui/adaptivePanelTint", p.adaptivePanelTint);
 }
 
 void ThemeManager::applySavedTheme(QApplication* app) {

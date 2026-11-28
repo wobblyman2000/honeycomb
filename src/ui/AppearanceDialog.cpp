@@ -99,6 +99,22 @@ AppearanceDialog::AppearanceDialog(QWidget* parent)
     m_drawerArtSideCombo->addItem("Right Side", "right");
     styleForm->addRow("Album Drawer Artwork:", m_drawerArtSideCombo);
 
+    m_showQueueArtCheck = new QCheckBox("Show album artwork before each track in the Queue", this);
+    styleForm->addRow("", m_showQueueArtCheck);
+
+    m_adaptiveTintCheck = new QCheckBox("Adaptive panel colors (tint Album Drawer & Now Playing from album cover)", this);
+    styleForm->addRow("", m_adaptiveTintCheck);
+
+    auto* theaterRow = new QHBoxLayout();
+    m_autoTheaterCheck = new QCheckBox("Auto-start Theater Mode after", this);
+    m_autoTheaterSecSpin = new QSpinBox(this);
+    m_autoTheaterSecSpin->setRange(5, 300);
+    m_autoTheaterSecSpin->setSuffix(" sec of playback");
+    theaterRow->addWidget(m_autoTheaterCheck);
+    theaterRow->addWidget(m_autoTheaterSecSpin);
+    theaterRow->addStretch();
+    styleForm->addRow("", theaterRow);
+
     root->addWidget(styleGroup);
 
     // ── Buttons ────────────────────────────────────────────────────────────
@@ -136,6 +152,13 @@ AppearanceDialog::AppearanceDialog(QWidget* parent)
     connect(m_artistShapeCombo, &QComboBox::currentIndexChanged, this, [this]() { applyLive(); });
     connect(m_squareCoversCheck, &QCheckBox::toggled, this, [this]() { applyLive(); });
     connect(m_drawerArtSideCombo, &QComboBox::currentIndexChanged, this, [this]() { applyLive(); });
+    connect(m_showQueueArtCheck, &QCheckBox::toggled, this, [this]() { applyLive(); });
+    connect(m_adaptiveTintCheck, &QCheckBox::toggled, this, [this]() { applyLive(); });
+    connect(m_autoTheaterCheck, &QCheckBox::toggled, this, [this](bool on) {
+        m_autoTheaterSecSpin->setEnabled(on);
+        applyLive();
+    });
+    connect(m_autoTheaterSecSpin, &QSpinBox::valueChanged, this, [this]() { applyLive(); });
 
     connect(resetBtn, &QPushButton::clicked, this, [this]() {
         UiPreferences def;
@@ -186,6 +209,11 @@ void AppearanceDialog::loadIntoWidgets(const UiPreferences& p) {
     m_artistShapeCombo->setCurrentIndex(p.squareArtistPictures ? 0 : 1);
     m_squareCoversCheck->setChecked(p.squareAlbumCovers);
     m_drawerArtSideCombo->setCurrentIndex(p.drawerArtSide == "right" ? 1 : 0);
+    m_showQueueArtCheck->setChecked(p.showQueueArtwork);
+    m_adaptiveTintCheck->setChecked(p.adaptivePanelTint);
+    m_autoTheaterCheck->setChecked(p.autoTheaterMode);
+    m_autoTheaterSecSpin->setValue(p.autoTheaterSeconds);
+    m_autoTheaterSecSpin->setEnabled(p.autoTheaterMode);
 }
 
 UiPreferences AppearanceDialog::currentPreferences() const {
@@ -203,6 +231,10 @@ UiPreferences AppearanceDialog::currentPreferences() const {
     p.squareArtistPictures = m_artistShapeCombo->currentData().toBool();
     p.squareAlbumCovers = m_squareCoversCheck->isChecked();
     p.drawerArtSide = m_drawerArtSideCombo->currentData().toString();
+    p.showQueueArtwork = m_showQueueArtCheck->isChecked();
+    p.adaptivePanelTint = m_adaptiveTintCheck->isChecked();
+    p.autoTheaterMode = m_autoTheaterCheck->isChecked();
+    p.autoTheaterSeconds = m_autoTheaterSecSpin->value();
     return p;
 }
 

@@ -437,15 +437,20 @@ void AutoDjDialog::addRuleRow(const RuleCondition& cond) {
     if (fIdx >= 0) row.fieldCombo->setCurrentIndex(fIdx);
 
     row.opCombo = new QComboBox(row.container);
-    row.valueEdit = new QLineEdit(cond.value, row.container);
-    row.valueEdit->setPlaceholderText("Value...");
+    row.valueCombo = new QComboBox(row.container);
+    row.valueCombo->setEditable(true);
+    row.valueCombo->setInsertPolicy(QComboBox::NoInsert);
+    row.valueCombo->setMaxVisibleItems(16);
+    if (row.valueCombo->lineEdit()) {
+        row.valueCombo->lineEdit()->setPlaceholderText("Pick or type value (e.g. Christmas, 1980-1989)...");
+    }
 
     auto* removeBtn = new QPushButton("✕", row.container);
     removeBtn->setFixedWidth(28);
 
     hl->addWidget(row.fieldCombo, 2);
     hl->addWidget(row.opCombo, 2);
-    hl->addWidget(row.valueEdit, 3);
+    hl->addWidget(row.valueCombo, 3);
     hl->addWidget(removeBtn);
 
     const int insertPos = qMax(0, m_rulesLayout->count() - 1);
@@ -453,6 +458,7 @@ void AutoDjDialog::addRuleRow(const RuleCondition& cond) {
     m_rows.append(row);
 
     updateOperatorsForRow(m_rows.last(), cond.op);
+    m_rows.last().valueCombo->setCurrentText(cond.value);
 
     QWidget* containerPtr = row.container;
     connect(row.fieldCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this, containerPtr](int) {
@@ -485,7 +491,26 @@ void AutoDjDialog::updateOperatorsForRow(RuleRowWidget& row, FilterOp preferredO
     if (idx >= 0) row.opCombo->setCurrentIndex(idx);
 
     const bool needsValue = (f != FilterField::IsCompilation);
-    row.valueEdit->setVisible(needsValue);
+    row.valueCombo->setVisible(needsValue);
+    if (needsValue) {
+        const QString prev = row.valueCombo->currentText();
+        row.valueCombo->blockSignals(true);
+        row.valueCombo->clear();
+        if (f == FilterField::Year) {
+            row.valueCombo->addItems({"1950-1959", "1960-1969", "1970-1979", "1980-1989", "1990-1999", "2000-2009", "2010-2019", "2020-2029"});
+        }
+        if (m_db) {
+            const QStringList vals = m_db->distinctValuesForField(f);
+            const int cap = qMin(vals.size(), 400);
+            for (int i = 0; i < cap; ++i) {
+                if (row.valueCombo->findText(vals[i], Qt::MatchFixedString) < 0) {
+                    row.valueCombo->addItem(vals[i]);
+                }
+            }
+        }
+        row.valueCombo->setCurrentText(prev);
+        row.valueCombo->blockSignals(false);
+    }
 }
 
 AutoDjConfig AutoDjDialog::resultConfig() const {
@@ -497,7 +522,7 @@ AutoDjConfig AutoDjDialog::resultConfig() const {
         RuleCondition cond;
         cond.field = static_cast<FilterField>(r.fieldCombo->currentData().toInt());
         cond.op = static_cast<FilterOp>(r.opCombo->currentData().toInt());
-        cond.value = r.valueEdit->text().trimmed();
+        cond.value = r.valueCombo->currentText().trimmed();
         if (cond.field == FilterField::IsCompilation || !cond.value.isEmpty()) {
             cfg.customRules.conditions.append(cond);
         }

@@ -42,6 +42,10 @@ private:
     QComboBox* m_artistShapeCombo = nullptr;
     QCheckBox* m_squareCoversCheck = nullptr;
     QComboBox* m_drawerArtSideCombo = nullptr;
+    QCheckBox* m_showQueueArtCheck = nullptr;
+    QCheckBox* m_adaptiveTintCheck = nullptr;
+    QCheckBox* m_autoTheaterCheck = nullptr;
+    QSpinBox* m_autoTheaterSecSpin = nullptr;
 };
 
 } // namespace honeycomb

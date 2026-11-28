@@ -20,6 +20,10 @@ struct UiPreferences {
     bool squareArtistPictures = true;
     bool squareAlbumCovers = true;
     QString drawerArtSide = "left"; // "left" or "right"
+    bool showQueueArtwork = true;
+    bool autoTheaterMode = false;
+    int autoTheaterSeconds = 30;
+    bool adaptivePanelTint = true;
 };
 
 class ThemeManager {

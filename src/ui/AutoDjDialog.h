@@ -77,7 +77,7 @@ private:
         QWidget* container = nullptr;
         QComboBox* fieldCombo = nullptr;
         QComboBox* opCombo = nullptr;
-        QLineEdit* valueEdit = nullptr;
+        QComboBox* valueCombo = nullptr;
     };
 
     void addRuleRow(const RuleCondition& cond);
