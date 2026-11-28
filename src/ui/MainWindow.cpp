@@ -4375,24 +4375,27 @@ void MainWindow::setupMenuBar() {
 
     // View
     QMenu* viewMenu = mb->addMenu("&View");
-    QAction* toggleMbAct = viewMenu->addAction("Show Menu Bar");
+    QAction* toggleMbAct = viewMenu->addAction("Show Menu Bar\tCtrl+M");
     toggleMbAct->setCheckable(true);
-    toggleMbAct->setShortcut(QKeySequence("Ctrl+M"));
     toggleMbAct->setChecked(QSettings("Honeycomb", "Honeycomb").value("ui/showMenuBar", true).toBool());
-    connect(toggleMbAct, &QAction::toggled, this, [this](bool on) {
+    auto setMenuBarVisible = [this, toggleMbAct](bool on) {
         if (menuBar()) menuBar()->setVisible(on);
+        toggleMbAct->blockSignals(true);
+        toggleMbAct->setChecked(on);
+        toggleMbAct->blockSignals(false);
         if (m_actShowMenuBar) {
             m_actShowMenuBar->blockSignals(true);
             m_actShowMenuBar->setChecked(on);
             m_actShowMenuBar->blockSignals(false);
         }
         QSettings("Honeycomb", "Honeycomb").setValue("ui/showMenuBar", on);
-    });
-    // Keep Ctrl+M working even when menu bar is hidden
+    };
+    connect(toggleMbAct, &QAction::toggled, this, setMenuBarVisible);
+    // Single conflict-free Ctrl+M shortcut that works even when menu bar is hidden
     auto* mbShortcut = new QShortcut(QKeySequence("Ctrl+M"), this);
-    connect(mbShortcut, &QShortcut::activated, this, [this, toggleMbAct]() {
-        const bool next = !(menuBar() && menuBar()->isVisible());
-        toggleMbAct->setChecked(next);
+    mbShortcut->setContext(Qt::WindowShortcut);
+    connect(mbShortcut, &QShortcut::activated, this, [this, setMenuBarVisible]() {
+        setMenuBarVisible(!(menuBar() && menuBar()->isVisible()));
     });
 
     viewMenu->addSeparator();
@@ -5443,7 +5446,7 @@ void MainWindow::setupShortcuts() {
         if (m_browseTabs && m_browseTabs->count() > 1) closeBrowseTab(m_browseTabs->currentIndex());
     });
     addSc("theater_mode", "F11", [this]() { enterTheaterMode(); });
-    addSc("mini_player", "Ctrl+M", [this]() { enterMiniPlayer(); });
+    addSc("mini_player", "Ctrl+Shift+M", [this]() { enterMiniPlayer(); });
 }
 
 void MainWindow::reloadShortcuts() {

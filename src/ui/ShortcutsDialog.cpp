@@ -24,7 +24,7 @@ QVector<ShortcutEntry> ShortcutsDialog::definitions() {
         {"new_tab", "New Browser Tab", "Ctrl+T"},
         {"close_tab", "Close Current Tab", "Ctrl+W"},
         {"theater_mode", "Theater Mode", "F11"},
-        {"mini_player", "Mini Player", "Ctrl+M"},
+        {"mini_player", "Mini Player", "Ctrl+Shift+M"},
     };
 }
 
