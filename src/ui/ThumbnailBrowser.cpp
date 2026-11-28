@@ -1,8 +1,10 @@
 #include "ThumbnailBrowser.h"
 
+#include <QFileDialog>
 #include <QHBoxLayout>
 #include <QHash>
 #include <QLabel>
+#include <QMenu>
 #include <QPainter>
 #include <QSettings>
 #include <QVBoxLayout>
@@ -78,6 +80,8 @@ ThumbnailBrowser::ThumbnailBrowser(ArtCache* artCache, QWidget* parent)
     m_tileList->setWordWrap(true);
     m_tileList->setSpacing(6);
     m_tileList->setStyleSheet("QListWidget { background: transparent; border: none; }");
+    m_tileList->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(m_tileList, &QWidget::customContextMenuRequested, this, &ThumbnailBrowser::showTileContextMenu);
     root->addWidget(m_tileList);
 
     QSettings s("Honeycomb", "Honeycomb");
@@ -114,6 +118,19 @@ ThumbnailBrowser::ThumbnailBrowser(ArtCache* artCache, QWidget* parent)
         m_clearBtn->setEnabled(!m_selectedValue.isEmpty());
         emit filterChanged();
     });
+}
+
+void ThumbnailBrowser::setArtistImageCache(ArtistImageCache* cache) {
+    m_artistImageCache = cache;
+    if (!m_artistImageCache) return;
+    connect(m_artistImageCache, &ArtistImageCache::artistImageReady,
+            this, &ThumbnailBrowser::updateArtistTile);
+    connect(m_artistImageCache, &ArtistImageCache::artistImageCleared,
+            this, [this](const QString&) {
+                if (m_selectedCategory == "artist" || m_selectedCategory == "albumArtist") {
+                    rebuildTiles();
+                }
+            });
 }
 
 void ThumbnailBrowser::reloadCategories() {
@@ -195,7 +212,13 @@ QStringList ThumbnailBrowser::valuesForTrack(const Track& t, const QString& cate
         return {aa.isEmpty() ? "Unknown Artist" : aa};
     }
     if (categoryKey == "artist") {
-        return {t.artist.isEmpty() ? "Unknown Artist" : t.artist};
+        if (t.artist.trimmed().isEmpty()) return {"Unknown Artist"};
+        QStringList out;
+        for (const QString& p : t.artist.split(';', Qt::SkipEmptyParts)) {
+            const QString a = p.trimmed();
+            if (!a.isEmpty()) out.append(a);
+        }
+        return out.isEmpty() ? QStringList{"Unknown Artist"} : out;
     }
     if (categoryKey == "year") {
         return {t.year > 0 ? QString::number(t.year) : "Unknown Year"};
@@ -207,7 +230,7 @@ QStringList ThumbnailBrowser::valuesForTrack(const Track& t, const QString& cate
         return {t.format.isEmpty() ? "Unknown" : t.format.toUpper()};
     }
     if (categoryKey == "rating") {
-        return {t.rating > 0 ? QString("★").repeated(t.rating) : "Unrated"};
+        return {t.rating > 0 ? QString("★").repeated(qMax(1, t.rating / 2)) : "Unrated"};
     }
     if (categoryKey == "mood") {
         return {t.mood.isEmpty() ? "No Mood" : t.mood};
@@ -245,6 +268,7 @@ void ThumbnailBrowser::rebuildTiles() {
     struct GroupInfo {
         QString label;
         QString artHash;
+        QString sampleTrackPath;
         int count = 0;
     };
 
@@ -254,7 +278,7 @@ void ThumbnailBrowser::rebuildTiles() {
             const QString key = val.toLower();
             auto it = groups.find(key);
             if (it == groups.end()) {
-                groups.insert(key, {val, t.artHash, 1});
+                groups.insert(key, {val, t.artHash, t.path, 1});
             } else {
                 ++it.value().count;
                 if (it.value().artHash.isEmpty() && !t.artHash.isEmpty()) {
@@ -266,6 +290,7 @@ void ThumbnailBrowser::rebuildTiles() {
 
     QVector<GroupInfo> sorted = groups.values().toVector();
     const bool numericDesc = (m_selectedCategory == "decade" || m_selectedCategory == "year");
+    const bool isArtistCat = (m_selectedCategory == "artist" || m_selectedCategory == "albumArtist");
     std::sort(sorted.begin(), sorted.end(), [numericDesc](const GroupInfo& a, const GroupInfo& b) {
         if (numericDesc) {
             const bool aUnk = a.label.startsWith("Unknown");
@@ -286,20 +311,38 @@ void ThumbnailBrowser::rebuildTiles() {
     m_tileList->addItem(allItem);
 
     int restoreRow = 0;
+    int autoFetchQueued = 0;
     for (int i = 0; i < sorted.size(); ++i) {
         const auto& g = sorted[i];
         QPixmap px;
-        if (!g.artHash.isEmpty() && m_artCache) {
-            px = m_artCache->getFullArtwork(g.artHash, m_thumbPx);
+        if (isArtistCat && m_artistImageCache) {
+            QPixmap artistPx = m_artistImageCache->getArtistImage(g.label, g.sampleTrackPath);
+            if (!artistPx.isNull()) {
+                px = ArtistImageCache::makeCircularPixmap(artistPx, m_thumbPx);
+            } else if (autoFetchQueued < 40) {
+                ++autoFetchQueued;
+                m_artistImageCache->requestArtistImage(g.label, g.sampleTrackPath);
+            }
+        }
+        if (px.isNull() && !g.artHash.isEmpty() && m_artCache) {
+            QPixmap art = m_artCache->getFullArtwork(g.artHash, m_thumbPx);
+            if (!art.isNull()) {
+                px = isArtistCat
+                    ? ArtistImageCache::makeCircularPixmap(art, m_thumbPx)
+                    : art.scaled(m_thumbPx, m_thumbPx, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
+            }
         }
         if (px.isNull()) {
             px = makeBadgeThumb(g.label, m_thumbPx);
         }
         auto* item = new QListWidgetItem(
-            QIcon(px.scaled(m_thumbPx, m_thumbPx, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation)),
+            QIcon(px),
             QString("%1\n(%2)").arg(g.label).arg(g.count));
         item->setData(Qt::UserRole, g.label);
-        item->setToolTip(QString("%1 — %2 track(s)").arg(g.label).arg(g.count));
+        item->setToolTip(QString("%1 — %2 track(s)%3")
+                             .arg(g.label)
+                             .arg(g.count)
+                             .arg(isArtistCat ? "\nRight-click to set or re-fetch artist picture" : ""));
         m_tileList->addItem(item);
 
         if (!m_selectedValue.isEmpty() && g.label.compare(m_selectedValue, Qt::CaseInsensitive) == 0) {
@@ -313,6 +356,54 @@ void ThumbnailBrowser::rebuildTiles() {
         m_clearBtn->setEnabled(false);
     }
     m_tileList->blockSignals(false);
+}
+
+void ThumbnailBrowser::updateArtistTile(const QString& artistName, const QPixmap& px) {
+    if (px.isNull()) return;
+    if (m_selectedCategory != "artist" && m_selectedCategory != "albumArtist") return;
+    const QString target = ArtistImageCache::primaryArtistName(artistName).toLower();
+    if (target.isEmpty()) return;
+
+    const QIcon circularIcon(ArtistImageCache::makeCircularPixmap(px, m_thumbPx));
+    for (int i = 1; i < m_tileList->count(); ++i) {
+        QListWidgetItem* item = m_tileList->item(i);
+        if (!item) continue;
+        const QString itemArtist = ArtistImageCache::primaryArtistName(item->data(Qt::UserRole).toString()).toLower();
+        if (itemArtist == target) {
+            item->setIcon(circularIcon);
+        }
+    }
+}
+
+void ThumbnailBrowser::showTileContextMenu(const QPoint& pos) {
+    if (!m_artistImageCache) return;
+    if (m_selectedCategory != "artist" && m_selectedCategory != "albumArtist") return;
+    QListWidgetItem* item = m_tileList->itemAt(pos);
+    if (!item) return;
+    const QString artist = item->data(Qt::UserRole).toString().trimmed();
+    if (artist.isEmpty() || artist.compare("Various Artists", Qt::CaseInsensitive) == 0 ||
+        artist.compare("Unknown Artist", Qt::CaseInsensitive) == 0) {
+        return;
+    }
+
+    QMenu menu(this);
+    connect(menu.addAction("Set Artist Picture from File..."), &QAction::triggered, this, [this, artist]() {
+        const QString file = QFileDialog::getOpenFileName(
+            this, QString("Choose Artist Picture for %1").arg(artist),
+            QString(), "Images (*.png *.jpg *.jpeg *.webp *.bmp)");
+        if (!file.isEmpty()) {
+            m_artistImageCache->setCustomArtistImage(artist, file);
+        }
+    });
+    connect(menu.addAction("Re-fetch Artist Picture Online"), &QAction::triggered, this, [this, artist]() {
+        m_artistImageCache->requestArtistImage(artist, QString(), true);
+    });
+    QAction* clearAct = menu.addAction("Clear Cached Artist Picture");
+    clearAct->setEnabled(m_artistImageCache->hasCachedImage(artist));
+    connect(clearAct, &QAction::triggered, this, [this, artist]() {
+        m_artistImageCache->clearArtistImage(artist);
+    });
+    menu.exec(m_tileList->viewport()->mapToGlobal(pos));
 }
 
 } // namespace honeycomb

@@ -2,6 +2,7 @@
 
 #include "core/CustomTagsManager.h"
 #include "core/Track.h"
+#include "services/ArtistImageCache.h"
 #include "ui/ArtCache.h"
 
 #include <QComboBox>
@@ -17,6 +18,7 @@ class ThumbnailBrowser : public QWidget {
 public:
     explicit ThumbnailBrowser(ArtCache* artCache, QWidget* parent = nullptr);
 
+    void setArtistImageCache(ArtistImageCache* cache);
     void setTracks(const QVector<Track>& tracks);
     void reloadCategories();
     void clearSelection();
@@ -33,8 +35,11 @@ private:
     QStringList valuesForTrack(const Track& t, const QString& categoryKey) const;
     void rebuildTiles();
     void applyTileSize();
+    void updateArtistTile(const QString& artistName, const QPixmap& px);
+    void showTileContextMenu(const QPoint& pos);
 
     ArtCache* m_artCache = nullptr;
+    ArtistImageCache* m_artistImageCache = nullptr;
     QComboBox* m_categoryCombo = nullptr;
     QComboBox* m_sizeCombo = nullptr;
     QPushButton* m_clearBtn = nullptr;

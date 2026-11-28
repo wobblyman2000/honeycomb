@@ -106,6 +106,23 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
         QSettings("Honeycomb", "Honeycomb").value("ui/ignoreLeadingArticles", true).toBool());
     m_autoDjConfig = AutoDjConfig::load();
     m_artCache = new ArtCache(cacheDir, this);
+    m_artistImageCache = new ArtistImageCache(cacheDir, this);
+    connect(m_artistImageCache, &ArtistImageCache::batchProgress, this,
+            [this](int done, int total, const QString& artist) {
+                if (m_scanStatusLabel) {
+                    m_scanStatusLabel->setText(
+                        QString("Fetching artist pictures: %1 / %2 (%3)").arg(done).arg(total).arg(artist));
+                }
+            });
+    connect(m_artistImageCache, &ArtistImageCache::batchFinished, this,
+            [this](int fetched, int total) {
+                if (m_scanStatusLabel) {
+                    m_scanStatusLabel->setText(
+                        total == 0
+                            ? QString("All artist pictures are already cached.")
+                            : QString("Artist pictures done: %1 of %2 fetched.").arg(fetched).arg(total));
+                }
+            });
     m_scanner = new LibraryScanner(&m_db, cacheDir, this);
     m_scanNewToInbox = QSettings("Honeycomb", "Honeycomb").value("library/scanNewToInbox", false).toBool();
     m_scanner->setNewFilesToInbox(m_scanNewToInbox);
@@ -657,6 +674,7 @@ void MainWindow::setupUi() {
 
     // Thumbnail Browser (visual tile filter by Decade, Genre, Artist, Custom/Virtual Tags)
     m_thumbBrowser = new ThumbnailBrowser(m_artCache, centerPane);
+    m_thumbBrowser->setArtistImageCache(m_artistImageCache);
     m_thumbBrowser->setVisible(false);
     centerLayout->addWidget(m_thumbBrowser);
 
@@ -1053,10 +1071,39 @@ void MainWindow::setupUi() {
     auto* bioLay = new QVBoxLayout(bioContainer);
     bioLay->setContentsMargins(8, 8, 8, 8);
     bioLay->setSpacing(8);
+    auto* bioBtnRow = new QHBoxLayout();
+    bioBtnRow->setContentsMargins(0, 0, 0, 0);
+    bioBtnRow->setSpacing(6);
+    auto* setArtistPicBtn = new QPushButton("Set Picture...", bioContainer);
+    setArtistPicBtn->setToolTip("Choose a local image file for the current artist");
+    auto* refetchArtistPicBtn = new QPushButton("Re-fetch", bioContainer);
+    refetchArtistPicBtn->setToolTip("Re-fetch artist picture online (Deezer / TheAudioDB / Wikipedia)");
+    bioBtnRow->addStretch(1);
+    bioBtnRow->addWidget(setArtistPicBtn);
+    bioBtnRow->addWidget(refetchArtistPicBtn);
+    bioLay->addLayout(bioBtnRow);
+
+    connect(setArtistPicBtn, &QPushButton::clicked, this, [this]() {
+        const QString artist = ArtistImageCache::primaryArtistName(m_lastBioArtist);
+        if (artist.isEmpty()) return;
+        const QString file = QFileDialog::getOpenFileName(
+            this, QString("Choose Artist Picture for %1").arg(artist),
+            QString(), "Images (*.png *.jpg *.jpeg *.webp *.bmp)");
+        if (!file.isEmpty() && m_artistImageCache) {
+            m_artistImageCache->setCustomArtistImage(artist, file);
+        }
+    });
+    connect(refetchArtistPicBtn, &QPushButton::clicked, this, [this]() {
+        const QString artist = ArtistImageCache::primaryArtistName(m_lastBioArtist);
+        if (!artist.isEmpty() && m_artistImageCache) {
+            m_artistImageCache->requestArtistImage(artist, QString(), true);
+        }
+    });
+
     m_bioPhotoLabel = new QLabel(bioContainer);
     m_bioPhotoLabel->setAlignment(Qt::AlignCenter);
     m_bioPhotoLabel->setVisible(false);
-    m_bioTextLabel = new QLabel("Play a track to load artist biography & fanart.", bioContainer);
+    m_bioTextLabel = new QLabel("Play a track to load artist biography & picture.", bioContainer);
     m_bioTextLabel->setWordWrap(true);
     m_bioTextLabel->setAlignment(Qt::AlignTop | Qt::AlignLeft);
     m_bioTextLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
@@ -1065,14 +1112,42 @@ void MainWindow::setupUi() {
     bioLay->addWidget(m_bioTextLabel, 1);
     bioScroll->setWidget(bioContainer);
 
+    connect(m_artistImageCache, &ArtistImageCache::artistImageReady, this,
+            [this](const QString& artist, const QPixmap& px) {
+                if (px.isNull()) return;
+                const QString curPrimary = ArtistImageCache::primaryArtistName(m_lastBioArtist);
+                if (curPrimary.isEmpty() || artist.compare(curPrimary, Qt::CaseInsensitive) != 0) return;
+
+                const QPixmap portrait = ArtistImageCache::makeCircularPixmap(px, 168);
+                if (m_bioPhotoLabel) {
+                    m_bioPhotoLabel->setPixmap(portrait);
+                    m_bioPhotoLabel->setVisible(true);
+                }
+                if (m_nowPlayingPage && m_bioTextLabel) {
+                    m_nowPlayingPage->setArtistBio(m_bioTextLabel->text(), portrait);
+                }
+                if (m_currentFanart.isNull()) {
+                    m_currentFanart = px;
+                    if (m_theater) m_theater->setFanartBackdrop(m_currentFanart);
+                }
+            });
+
     m_bioFetcher = new ArtistBioFetcher(this);
     connect(m_bioFetcher, &ArtistBioFetcher::bioReady, this, [this](const ArtistBioInfo& info) {
+        QPixmap displayPhoto;
+        if (m_artistImageCache) {
+            QPixmap cached = m_artistImageCache->getArtistImage(info.artist);
+            if (!cached.isNull()) {
+                displayPhoto = ArtistImageCache::makeCircularPixmap(cached, 168);
+            }
+        }
+        if (displayPhoto.isNull() && !info.photo.isNull()) {
+            displayPhoto = ArtistImageCache::makeCircularPixmap(info.photo, 168);
+        }
         if (m_bioPhotoLabel) {
-            if (!info.photo.isNull()) {
-                m_bioPhotoLabel->setPixmap(info.photo.scaled(240, 150, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+            if (!displayPhoto.isNull()) {
+                m_bioPhotoLabel->setPixmap(displayPhoto);
                 m_bioPhotoLabel->setVisible(true);
-            } else {
-                m_bioPhotoLabel->setVisible(false);
             }
         }
         if (m_bioTextLabel) {
@@ -1083,6 +1158,9 @@ void MainWindow::setupUi() {
             m_bioTextLabel->setText(QString("<b>%1</b><br>%2%3")
                                         .arg(info.artist.toHtmlEscaped(), meta,
                                              info.summary.toHtmlEscaped().replace("\n", "<br>")));
+            if (m_nowPlayingPage) {
+                m_nowPlayingPage->setArtistBio(m_bioTextLabel->text(), displayPhoto);
+            }
         }
         if (!info.fanart.isNull()) {
             m_currentFanart = info.fanart;
@@ -1090,8 +1168,11 @@ void MainWindow::setupUi() {
         }
     });
     connect(m_bioFetcher, &ArtistBioFetcher::bioFailed, this, [this](const QString&, const QString& reason) {
-        if (m_bioPhotoLabel) m_bioPhotoLabel->setVisible(false);
         if (m_bioTextLabel) m_bioTextLabel->setText(reason);
+        if (m_nowPlayingPage && m_bioPhotoLabel) {
+            QPixmap pm = m_bioPhotoLabel->isVisible() ? m_bioPhotoLabel->pixmap() : QPixmap();
+            m_nowPlayingPage->setArtistBio(reason, pm);
+        }
     });
 
     m_rightTabs->addTab(queueTab, "Queue");
@@ -3300,6 +3381,21 @@ void MainWindow::updateNowPlayingPanel(const Track& t) {
     if (m_bioFetcher && bioArtist.compare(m_lastBioArtist, Qt::CaseInsensitive) != 0) {
         m_lastBioArtist = bioArtist;
         m_currentFanart = QPixmap();
+        if (m_artistImageCache) {
+            const QPixmap cachedArt = m_artistImageCache->getArtistImage(bioArtist, t.path);
+            if (!cachedArt.isNull()) {
+                const QPixmap portrait = ArtistImageCache::makeCircularPixmap(cachedArt, 168);
+                if (m_bioPhotoLabel) {
+                    m_bioPhotoLabel->setPixmap(portrait);
+                    m_bioPhotoLabel->setVisible(true);
+                }
+                m_currentFanart = cachedArt;
+                if (m_theater) m_theater->setFanartBackdrop(m_currentFanart);
+            } else {
+                if (m_bioPhotoLabel) m_bioPhotoLabel->setVisible(false);
+                m_artistImageCache->requestArtistImage(bioArtist, t.path);
+            }
+        }
         if (m_bioTextLabel) m_bioTextLabel->setText(QString("Loading biography for %1...").arg(bioArtist));
         m_bioFetcher->fetchArtist(bioArtist);
     } else if (!m_currentFanart.isNull() && m_theater) {
@@ -4632,6 +4728,17 @@ void MainWindow::rebuildLibraryMenu() {
     });
 
     connect(m_libraryMenu->addAction("Batch Download Missing Cover Art..."), &QAction::triggered, this, &MainWindow::openBatchCoverArtDialog);
+    connect(m_libraryMenu->addAction("Batch Download Missing Artist Pictures..."), &QAction::triggered, this, [this]() {
+        if (!m_artistImageCache) return;
+        if (m_artistImageCache->isBatchRunning()) {
+            m_artistImageCache->cancelBatch();
+            return;
+        }
+        QStringList artists = m_db.distinctValuesForField(FilterField::AlbumArtist);
+        artists.append(m_db.distinctValuesForField(FilterField::Artist));
+        if (m_scanStatusLabel) m_scanStatusLabel->setText("Checking missing artist pictures...");
+        m_artistImageCache->fetchBatch(artists);
+    });
     connect(m_libraryMenu->addAction("Library Health & Duplicate Finder..."), &QAction::triggered, this, &MainWindow::openLibraryHealthDialog);
     connect(m_libraryMenu->addAction("Playlist Mixer..."), &QAction::triggered, this, &MainWindow::openPlaylistMixerDialog);
     connect(m_libraryMenu->addAction("Analyze BPM (Tempo)..."), &QAction::triggered, this, [this]() { openBpmAnalyzer(); });

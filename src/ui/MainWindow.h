@@ -8,6 +8,7 @@
 #include "linux/MprisService.h"
 #include "scanner/LibraryScanner.h"
 #include "services/ArtistBioFetcher.h"
+#include "services/ArtistImageCache.h"
 #include "services/LyricsFetcher.h"
 #include "services/ScrobbleService.h"
 #include "services/WebRemoteServer.h"
@@ -361,6 +362,7 @@ private:
     QListWidget* m_sidebarLyricsList = nullptr;
     QLabel* m_detailsLabel = nullptr;
     ArtistBioFetcher* m_bioFetcher = nullptr;
+    ArtistImageCache* m_artistImageCache = nullptr;
     QLabel* m_bioPhotoLabel = nullptr;
     QLabel* m_bioTextLabel = nullptr;
     QString m_lastBioArtist;

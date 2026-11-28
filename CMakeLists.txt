@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(Honeycomb VERSION 2.0.1 LANGUAGES CXX)
+project(Honeycomb VERSION 2.1.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -37,6 +37,8 @@ add_executable(honeycomb
     src/services/LyricsFetcher.cpp
     src/services/ArtistBioFetcher.h
     src/services/ArtistBioFetcher.cpp
+    src/services/ArtistImageCache.h
+    src/services/ArtistImageCache.cpp
     src/services/WebRemoteServer.h
     src/services/WebRemoteServer.cpp
     src/linux/MprisService.h

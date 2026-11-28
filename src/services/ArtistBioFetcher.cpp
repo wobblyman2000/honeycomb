@@ -1,4 +1,5 @@
 #include "ArtistBioFetcher.h"
+#include "ArtistImageCache.h"
 
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -14,7 +15,7 @@ ArtistBioFetcher::ArtistBioFetcher(QObject* parent) : QObject(parent) {
 }
 
 void ArtistBioFetcher::fetchArtist(const QString& artistName) {
-    const QString clean = artistName.trimmed();
+    const QString clean = ArtistImageCache::primaryArtistName(artistName);
     if (clean.isEmpty() || clean.compare("Various Artists", Qt::CaseInsensitive) == 0) {
         emit bioFailed(artistName, "No artist biography available.");
         return;
