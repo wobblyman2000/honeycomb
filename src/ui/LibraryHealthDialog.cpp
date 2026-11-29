@@ -169,6 +169,24 @@ LibraryHealthDialog::LibraryHealthDialog(Database* db, QWidget* parent)
     artLayout->addWidget(m_missingArtTable, 1);
     m_tabs->addTab(artPage, "Missing Cover Art");
 
+    // ── Tab 5: Missing Album Tracks (Track Number Gaps) ───────────────────
+    auto* gapsPage = new QWidget(this);
+    auto* gapsLayout = new QVBoxLayout(gapsPage);
+    gapsLayout->addWidget(new QLabel("Albums with missing track numbers (e.g. Track 4 missing between 3 and 5):", this));
+    m_missingTrackGapsTable = new QTableWidget(this);
+    m_missingTrackGapsTable->setColumnCount(5);
+    m_missingTrackGapsTable->setHorizontalHeaderLabels({"Album", "Album Artist", "Disc", "Have", "Missing Track #(s)"});
+    m_missingTrackGapsTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+    m_missingTrackGapsTable->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
+    m_missingTrackGapsTable->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+    m_missingTrackGapsTable->horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
+    m_missingTrackGapsTable->horizontalHeader()->setSectionResizeMode(4, QHeaderView::Stretch);
+    m_missingTrackGapsTable->setSelectionBehavior(QAbstractItemView::SelectRows);
+    m_missingTrackGapsTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_missingTrackGapsTable->verticalHeader()->setVisible(false);
+    gapsLayout->addWidget(m_missingTrackGapsTable, 1);
+    m_tabs->addTab(gapsPage, "Missing Album Tracks");
+
     auto* bottomBar = new QHBoxLayout();
     bottomBar->addStretch();
     auto* closeBtn = new QPushButton("Close", this);
@@ -217,14 +235,16 @@ void LibraryHealthDialog::runScan() {
     populateMissingFiles();
     populateUntagged();
     populateMissingArt();
+    populateMissingAlbumTracks();
 
     m_summaryLabel->setText(
-        QString("Scanned %1 tracks  •  %2 duplicate rows  •  %3 missing files  •  %4 untagged  •  %5 albums without art")
+        QString("Scanned %1 tracks  •  %2 duplicate rows  •  %3 missing files  •  %4 untagged  •  %5 no art  •  %6 incomplete albums")
             .arg(m_allTracks.size())
             .arg(m_dupRows.size())
             .arg(m_missingPaths.size())
             .arg(m_untaggedTracks.size())
-            .arg(m_missingArtAlbums.size()));
+            .arg(m_missingArtAlbums.size())
+            .arg(m_missingTrackGapsTable ? m_missingTrackGapsTable->rowCount() : 0));
 }
 
 void LibraryHealthDialog::populateDuplicates() {
@@ -405,6 +425,72 @@ void LibraryHealthDialog::pruneAllMissingFiles() {
     m_db->removeTracksByPath(m_missingPaths);
     emit libraryModified();
     runScan();
+}
+
+void LibraryHealthDialog::populateMissingAlbumTracks() {
+    if (!m_missingTrackGapsTable) return;
+    m_missingTrackGapsTable->setRowCount(0);
+
+    struct AlbumDiscGroup {
+        QString album;
+        QString albumArtist;
+        int disc = 1;
+        QSet<int> trackNums;
+        int maxTrackNum = 0;
+    };
+
+    QHash<QString, AlbumDiscGroup> groups;
+    for (const Track& t : m_allTracks) {
+        if (t.album.trimmed().isEmpty() || t.trackNumber <= 0) continue;
+        const int disc = t.discNumber > 0 ? t.discNumber : 1;
+        const QString artistKey = t.albumArtist.trimmed().isEmpty() ? t.artist.trimmed() : t.albumArtist.trimmed();
+        const QString key = t.album.trimmed().toLower() + "|" + artistKey.toLower() + "|" + QString::number(disc);
+        auto& g = groups[key];
+        if (g.album.isEmpty()) {
+            g.album = t.album.trimmed();
+            g.albumArtist = artistKey;
+            g.disc = disc;
+        }
+        g.trackNums.insert(t.trackNumber);
+        if (t.trackNumber > g.maxTrackNum) g.maxTrackNum = t.trackNumber;
+    }
+
+    QVector<AlbumDiscGroup> incomplete;
+    for (const auto& g : groups) {
+        if (g.maxTrackNum >= 2 && g.trackNums.size() < g.maxTrackNum) {
+            incomplete.append(g);
+        }
+    }
+
+    std::sort(incomplete.begin(), incomplete.end(), [](const AlbumDiscGroup& a, const AlbumDiscGroup& b) {
+        const int c = QString::compare(a.albumArtist, b.albumArtist, Qt::CaseInsensitive);
+        if (c != 0) return c < 0;
+        const int c2 = QString::compare(a.album, b.album, Qt::CaseInsensitive);
+        if (c2 != 0) return c2 < 0;
+        return a.disc < b.disc;
+    });
+
+    for (const auto& g : incomplete) {
+        QStringList missing;
+        for (int n = 1; n <= g.maxTrackNum; ++n) {
+            if (!g.trackNums.contains(n)) {
+                missing << QString("%1").arg(n, 2, 10, QChar('0'));
+            }
+        }
+        if (missing.isEmpty()) continue;
+
+        const int row = m_missingTrackGapsTable->rowCount();
+        m_missingTrackGapsTable->insertRow(row);
+        m_missingTrackGapsTable->setItem(row, 0, new QTableWidgetItem(g.album));
+        m_missingTrackGapsTable->setItem(row, 1, new QTableWidgetItem(g.albumArtist));
+        m_missingTrackGapsTable->setItem(row, 2, new QTableWidgetItem(QString::number(g.disc)));
+        m_missingTrackGapsTable->setItem(row, 3, new QTableWidgetItem(QString("%1 / %2").arg(g.trackNums.size()).arg(g.maxTrackNum)));
+        m_missingTrackGapsTable->setItem(row, 4, new QTableWidgetItem(missing.join(", ")));
+    }
+
+    if (m_tabs->count() > 4) {
+        m_tabs->setTabText(4, QString("Missing Album Tracks (%1)").arg(m_missingTrackGapsTable->rowCount()));
+    }
 }
 
 } // namespace honeycomb

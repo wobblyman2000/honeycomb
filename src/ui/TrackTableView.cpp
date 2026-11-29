@@ -76,13 +76,13 @@ QVariant TrackTableModel::data(const QModelIndex& index, int role) const {
         }
         return {};
     }
-    if (role != Qt::DisplayRole) return {};
+    if (role != Qt::DisplayRole && role != Qt::EditRole) return {};
     switch (index.column()) {
     case 0:
         if (t.discNumber > 1 && t.trackNumber > 0)
             return QString("%1-%2").arg(t.discNumber).arg(t.trackNumber, 2, 10, QChar('0'));
         return t.trackNumber > 0 ? QString::number(t.trackNumber) : "";
-    case 1: return t.title;
+    case 1: return (role == Qt::DisplayRole && t.isLoved) ? ("❤️ " + t.title) : t.title;
     case 2: return t.artist;
     case 3: return t.album;
     case 4: return t.albumArtist;
@@ -101,6 +101,34 @@ QVariant TrackTableModel::data(const QModelIndex& index, int role) const {
     case 17: return t.bpm > 0 ? QString::number(t.bpm) : "";
     default: return {};
     }
+}
+
+bool TrackTableModel::setData(const QModelIndex& index, const QVariant& value, int role) {
+    if (role != Qt::EditRole || !index.isValid() || index.row() < 0 || index.row() >= m_tracks.size()) {
+        return false;
+    }
+    Track& t = m_tracks[index.row()];
+    const QString s = value.toString().trimmed();
+    bool changed = false;
+    switch (index.column()) {
+    case 1: if (t.title != s && !s.isEmpty()) { t.title = s; changed = true; } break;
+    case 2: if (t.artist != s) { t.artist = s; changed = true; } break;
+    case 3: if (t.album != s) { t.album = s; changed = true; } break;
+    case 4: if (t.albumArtist != s) { t.albumArtist = s; changed = true; } break;
+    case 5: if (t.genre != s) { t.genre = s; changed = true; } break;
+    case 6: {
+        bool ok = false;
+        const int y = s.isEmpty() ? 0 : s.toInt(&ok);
+        if ((s.isEmpty() || ok) && t.year != y) { t.year = qBound(0, y, 2100); changed = true; }
+        break;
+    }
+    case 16: if (t.mood != s) { t.mood = s; changed = true; } break;
+    default: return false;
+    }
+    if (!changed) return false;
+    emit dataChanged(index, index, {Qt::DisplayRole, Qt::EditRole});
+    emit trackEdited(t);
+    return true;
 }
 
 QVariant TrackTableModel::headerData(int section, Qt::Orientation orientation, int role) const {
@@ -163,7 +191,13 @@ void TrackTableModel::sort(int column, Qt::SortOrder order) {
 
 Qt::ItemFlags TrackTableModel::flags(const QModelIndex& index) const {
     Qt::ItemFlags f = QAbstractTableModel::flags(index);
-    if (index.isValid()) f |= Qt::ItemIsDragEnabled;
+    if (index.isValid()) {
+        f |= Qt::ItemIsDragEnabled;
+        const int col = index.column();
+        if (col == 1 || col == 2 || col == 3 || col == 4 || col == 5 || col == 6 || col == 16) {
+            f |= Qt::ItemIsEditable;
+        }
+    }
     return f;
 }
 
@@ -188,11 +222,12 @@ QMimeData* TrackTableModel::mimeData(const QModelIndexList& indexes) const {
 TrackTableView::TrackTableView(QWidget* parent) : QTableView(parent) {
     m_model = new TrackTableModel(this);
     setModel(m_model);
+    connect(m_model, &TrackTableModel::trackEdited, this, &TrackTableView::trackInlineEdited);
 
     verticalHeader()->setVisible(false);
     setSelectionBehavior(QAbstractItemView::SelectRows);
     setSelectionMode(QAbstractItemView::ExtendedSelection);
-    setEditTriggers(QAbstractItemView::NoEditTriggers);
+    setEditTriggers(QAbstractItemView::EditKeyPressed);
     setShowGrid(false);
     setAlternatingRowColors(true);
     setSortingEnabled(true);
@@ -331,6 +366,17 @@ void TrackTableView::updateTrackRating(int64_t trackId, int rating) {
     }
 }
 
+void TrackTableView::updateTrackLoved(int64_t trackId, bool loved) {
+    auto tracks = m_model->tracks();
+    for (int i = 0; i < tracks.size(); ++i) {
+        if (tracks[i].id == trackId) {
+            tracks[i].isLoved = loved;
+            m_model->setTracks(tracks);
+            break;
+        }
+    }
+}
+
 void TrackTableView::contextMenuEvent(QContextMenuEvent* event) {
     const QModelIndex idx = indexAt(event->pos());
     if (!idx.isValid()) return;
@@ -341,6 +387,7 @@ void TrackTableView::contextMenuEvent(QContextMenuEvent* event) {
     QAction* playNextAct = menu.addAction("Play Next");
     QAction* queueAct = menu.addAction("Add to Queue");
     QAction* similarAct = menu.addAction("✨ Play More Like This");
+    QAction* loveAct = menu.addAction(t.isLoved ? "💔 Remove Love (Unfavorite)" : "❤️ Love Track (Favorite)");
     QMenu* plMenu = menu.addMenu("Add to Playlist");
     QVector<QPair<QAction*, QString>> plActions;
     for (const auto& pl : m_playlists) {
@@ -391,6 +438,7 @@ void TrackTableView::contextMenuEvent(QContextMenuEvent* event) {
     QAction* autoTagAct = toolsMenu->addAction("Auto-Tag & Fetch Art (MusicBrainz)...");
     QAction* identifyAct = toolsMenu->addAction("Identify via AcoustID Fingerprint...");
     QAction* autoTagFileAct = toolsMenu->addAction("Auto-Tag from Filename...");
+    QAction* autoNumAct = toolsMenu->addAction("Auto-Number Tracks (01..N)...");
     QAction* batchTagAct = toolsMenu->addAction("Batch Tag Tools (Find/Replace & Case)...");
     QAction* customTagAct = toolsMenu->addAction("Set Custom Tag...");
     toolsMenu->addSeparator();
@@ -423,6 +471,10 @@ void TrackTableView::contextMenuEvent(QContextMenuEvent* event) {
         emit trackQueueRequested(t);
     } else if (chosen == similarAct) {
         emit playMoreLikeThisRequested(t);
+    } else if (chosen == loveAct) {
+        const bool nextLoved = !t.isLoved;
+        emit trackLovedToggled(t.id, nextLoved);
+        updateTrackLoved(t.id, nextLoved);
     } else if (chosen == newPlAct) {
         emit addToNewPlaylistRequested(selectedPaths);
     } else if (moveUpAct && chosen == moveUpAct) {
@@ -439,6 +491,8 @@ void TrackTableView::contextMenuEvent(QContextMenuEvent* event) {
         emit identifyTracksRequested(selectedTracks);
     } else if (chosen == autoTagFileAct) {
         emit autoTagFromFilenameRequested(selectedTracks);
+    } else if (chosen == autoNumAct) {
+        emit autoNumberTracksRequested(selectedTracks);
     } else if (chosen == batchTagAct) {
         emit batchTagToolsRequested(selectedTracks);
     } else if (chosen == customTagAct) {

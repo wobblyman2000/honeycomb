@@ -260,6 +260,8 @@ bool Database::initSchema() {
     bool hasBpm = false;
     bool hasFileMtime = false;
     bool hasFileSize = false;
+    bool hasSkipCount = false;
+    bool hasIsLoved = false;
     sqlite3_stmt* pragmaStmt = nullptr;
     if (sqlite3_prepare_v2(m_db, "PRAGMA table_info(tracks)", -1, &pragmaStmt, nullptr) == SQLITE_OK) {
         while (sqlite3_step(pragmaStmt) == SQLITE_ROW) {
@@ -271,6 +273,8 @@ bool Database::initSchema() {
             else if (col == "bpm") hasBpm = true;
             else if (col == "file_mtime") hasFileMtime = true;
             else if (col == "file_size") hasFileSize = true;
+            else if (col == "skip_count") hasSkipCount = true;
+            else if (col == "is_loved") hasIsLoved = true;
         }
         sqlite3_finalize(pragmaStmt);
     }
@@ -294,6 +298,12 @@ bool Database::initSchema() {
     }
     if (!hasFileSize) {
         sqlite3_exec(m_db, "ALTER TABLE tracks ADD COLUMN file_size INTEGER NOT NULL DEFAULT 0;", nullptr, nullptr, nullptr);
+    }
+    if (!hasSkipCount) {
+        sqlite3_exec(m_db, "ALTER TABLE tracks ADD COLUMN skip_count INTEGER NOT NULL DEFAULT 0;", nullptr, nullptr, nullptr);
+    }
+    if (!hasIsLoved) {
+        sqlite3_exec(m_db, "ALTER TABLE tracks ADD COLUMN is_loved INTEGER NOT NULL DEFAULT 0;", nullptr, nullptr, nullptr);
     }
 
     // One-time upgrade of 0..5 star ratings to 0..10 half-star units
@@ -669,11 +679,33 @@ void Database::incrementPlayCount(const QString& path) {
     }
 }
 
+void Database::incrementSkipCount(const QString& path) {
+    QMutexLocker lock(&m_mutex);
+    const QByteArray p = path.toUtf8();
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(m_db, "UPDATE tracks SET skip_count = skip_count + 1 WHERE path = ?", -1, &stmt, nullptr) == SQLITE_OK) {
+        sqlite3_bind_text(stmt, 1, p.constData(), p.size(), SQLITE_TRANSIENT);
+        sqlite3_step(stmt);
+        sqlite3_finalize(stmt);
+    }
+}
+
 void Database::setTrackRating(int64_t trackId, int rating) {
     QMutexLocker lock(&m_mutex);
     sqlite3_stmt* stmt = nullptr;
     if (sqlite3_prepare_v2(m_db, "UPDATE tracks SET rating = ? WHERE id = ?", -1, &stmt, nullptr) == SQLITE_OK) {
         sqlite3_bind_int(stmt, 1, qBound(0, rating, 10));
+        sqlite3_bind_int64(stmt, 2, trackId);
+        sqlite3_step(stmt);
+        sqlite3_finalize(stmt);
+    }
+}
+
+void Database::setTrackLoved(int64_t trackId, bool loved) {
+    QMutexLocker lock(&m_mutex);
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(m_db, "UPDATE tracks SET is_loved = ? WHERE id = ?", -1, &stmt, nullptr) == SQLITE_OK) {
+        sqlite3_bind_int(stmt, 1, loved ? 1 : 0);
         sqlite3_bind_int64(stmt, 2, trackId);
         sqlite3_step(stmt);
         sqlite3_finalize(stmt);
@@ -1145,7 +1177,7 @@ QVector<Track> Database::queryTracks(const RuleGroup& rules,
     const QString sql = QString(
         "SELECT id, path, title, artist, album_artist, album, genre, year, "
         "       track_number, disc_number, duration_ms, bitrate, sample_rate, "
-        "       format, rating, play_count, date_added, last_played, is_compilation, album_type, art_hash, mood, custom_tags, bpm "
+        "       format, rating, play_count, date_added, last_played, is_compilation, album_type, art_hash, mood, custom_tags, bpm, skip_count, is_loved "
         "FROM tracks "
         "WHERE is_inbox = 0 AND (%1) AND (%2) AND (%3) "
         "%4"
@@ -1181,6 +1213,8 @@ QVector<Track> Database::queryTracks(const RuleGroup& rules,
             t.mood = colText(stmt, 21);
             t.customTags = CustomTagsManager::deserializeCustomTags(colText(stmt, 22));
             t.bpm = sqlite3_column_int(stmt, 23);
+            t.skipCount = sqlite3_column_int(stmt, 24);
+            t.isLoved = sqlite3_column_int(stmt, 25) != 0;
             tracks.append(t);
         }
         sqlite3_finalize(stmt);

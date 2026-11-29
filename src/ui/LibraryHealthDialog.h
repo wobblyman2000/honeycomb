@@ -28,6 +28,7 @@ private:
     void populateMissingFiles();
     void populateUntagged();
     void populateMissingArt();
+    void populateMissingAlbumTracks();
 
     void selectLowerQualityDuplicates();
     void removeSelectedDuplicates(bool moveFilesToTrash);
@@ -56,6 +57,9 @@ private:
     // Tab 4: Missing Cover Art
     QTableWidget* m_missingArtTable = nullptr;
     QVector<Album> m_missingArtAlbums;
+
+    // Tab 5: Missing Album Tracks (Gaps)
+    QTableWidget* m_missingTrackGapsTable = nullptr;
 };
 
 } // namespace honeycomb

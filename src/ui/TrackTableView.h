@@ -21,11 +21,15 @@ public:
     int rowCount(const QModelIndex& parent = QModelIndex()) const override;
     int columnCount(const QModelIndex& parent = QModelIndex()) const override;
     QVariant data(const QModelIndex& index, int role = Qt::DisplayRole) const override;
+    bool setData(const QModelIndex& index, const QVariant& value, int role = Qt::EditRole) override;
     QVariant headerData(int section, Qt::Orientation orientation, int role = Qt::DisplayRole) const override;
     void sort(int column, Qt::SortOrder order = Qt::AscendingOrder) override;
     Qt::ItemFlags flags(const QModelIndex& index) const override;
     QStringList mimeTypes() const override;
     QMimeData* mimeData(const QModelIndexList& indexes) const override;
+
+signals:
+    void trackEdited(const honeycomb::Track& updatedTrack);
 
 private:
     QVector<Track> m_tracks;
@@ -40,6 +44,7 @@ public:
     void setTracks(const QVector<Track>& tracks);
     void reloadHighlightRules();
     void updateTrackRating(int64_t trackId, int rating);
+    void updateTrackLoved(int64_t trackId, bool loved);
     void setAvailablePlaylists(const QVector<QPair<QString, QString>>& playlists) { m_playlists = playlists; }
     void setActiveStaticPlaylistId(const QString& playlistId) { m_activePlaylistId = playlistId; }
     void setInboxMode(bool inbox) { m_inboxMode = inbox; }
@@ -51,6 +56,9 @@ signals:
     void trackQueueRequested(const honeycomb::Track& track);
     void playMoreLikeThisRequested(const honeycomb::Track& track);
     void trackRatingChanged(int64_t trackId, int rating);
+    void trackLovedToggled(int64_t trackId, bool loved);
+    void trackInlineEdited(const honeycomb::Track& updatedTrack);
+    void autoNumberTracksRequested(const QVector<honeycomb::Track>& tracks);
     void findArtistRequested(const QString& artist);
     void findTrackRequested(const QString& title);
     void editTagsRequested(const QVector<honeycomb::Track>& tracks);

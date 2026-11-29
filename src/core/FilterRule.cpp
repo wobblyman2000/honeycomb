@@ -12,7 +12,8 @@ namespace {
 bool isNumericField(FilterField f) {
     return f == FilterField::Year || f == FilterField::Bitrate ||
            f == FilterField::Rating || f == FilterField::PlayCount ||
-           f == FilterField::Bpm || f == FilterField::DateAddedDaysAgo;
+           f == FilterField::SkipCount || f == FilterField::Bpm ||
+           f == FilterField::DateAddedDaysAgo;
 }
 
 QString columnForField(FilterField f) {
@@ -29,6 +30,8 @@ QString columnForField(FilterField f) {
     case FilterField::Path: return "path";
     case FilterField::Rating: return "rating";
     case FilterField::PlayCount: return "play_count";
+    case FilterField::SkipCount: return "skip_count";
+    case FilterField::Loved: return "is_loved";
     case FilterField::Bpm: return "bpm";
     case FilterField::IsCompilation: return "is_compilation";
     case FilterField::DateAddedDaysAgo: return "date_added";
@@ -50,6 +53,10 @@ QString compileCondition(const RuleCondition& c, QVariantList& bindValues) {
             return "(is_compilation = 1 OR LOWER(album_artist) = 'various artists')";
         }
         return "(is_compilation = 0 AND LOWER(album_artist) != 'various artists')";
+    }
+
+    if (c.field == FilterField::Loved) {
+        return (c.op == FilterOp::IsTrue) ? "is_loved = 1" : "COALESCE(is_loved, 0) = 0";
     }
 
     if (c.field == FilterField::DateAddedDaysAgo) {
@@ -230,6 +237,8 @@ QString filterFieldToString(FilterField f) {
     case FilterField::Path: return "path";
     case FilterField::Rating: return "rating";
     case FilterField::PlayCount: return "play_count";
+    case FilterField::SkipCount: return "skip_count";
+    case FilterField::Loved: return "is_loved";
     case FilterField::Bpm: return "bpm";
     case FilterField::IsCompilation: return "is_compilation";
     case FilterField::DateAddedDaysAgo: return "date_added_days";
@@ -251,6 +260,8 @@ FilterField filterFieldFromString(const QString& s) {
     if (s == "path") return FilterField::Path;
     if (s == "rating") return FilterField::Rating;
     if (s == "play_count") return FilterField::PlayCount;
+    if (s == "skip_count") return FilterField::SkipCount;
+    if (s == "is_loved") return FilterField::Loved;
     if (s == "bpm") return FilterField::Bpm;
     if (s == "is_compilation") return FilterField::IsCompilation;
     if (s == "date_added_days") return FilterField::DateAddedDaysAgo;
@@ -272,6 +283,8 @@ QString filterFieldDisplayName(FilterField f) {
     case FilterField::Path: return "File Path";
     case FilterField::Rating: return "Rating (0-5, e.g. 3.5)";
     case FilterField::PlayCount: return "Play Count";
+    case FilterField::SkipCount: return "Skip Count";
+    case FilterField::Loved: return "Loved (❤️ Favorite)";
     case FilterField::Bpm: return "BPM (Tempo)";
     case FilterField::IsCompilation: return "Various Artists / Compilation";
     case FilterField::DateAddedDaysAgo: return "Date Added (Days Ago)";
@@ -342,10 +355,12 @@ QVector<FilterField> allFilterFields() {
         FilterField::Album,
         FilterField::AlbumType,
         FilterField::Title,
+        FilterField::Loved,
         FilterField::IsCompilation,
         FilterField::Year,
         FilterField::Rating,
         FilterField::PlayCount,
+        FilterField::SkipCount,
         FilterField::Bpm,
         FilterField::DateAddedDaysAgo,
         FilterField::Format,
@@ -356,7 +371,7 @@ QVector<FilterField> allFilterFields() {
 }
 
 QVector<FilterOp> operatorsForField(FilterField f) {
-    if (f == FilterField::IsCompilation) {
+    if (f == FilterField::IsCompilation || f == FilterField::Loved) {
         return {FilterOp::IsTrue, FilterOp::IsFalse};
     }
     if (f == FilterField::DateAddedDaysAgo) {

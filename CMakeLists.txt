@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(Honeycomb VERSION 2.5.0 LANGUAGES CXX)
+project(Honeycomb VERSION 3.0.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -77,6 +77,8 @@ add_executable(honeycomb
     src/ui/RuleBuilderDialog.cpp
     src/ui/AutoDjDialog.h
     src/ui/AutoDjDialog.cpp
+    src/ui/AutoRateDialog.h
+    src/ui/AutoRateDialog.cpp
     src/ui/PlaylistMixerDialog.h
     src/ui/PlaylistMixerDialog.cpp
     src/ui/NowPlayingPage.h

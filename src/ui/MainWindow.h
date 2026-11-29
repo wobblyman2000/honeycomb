@@ -140,6 +140,8 @@ private:
     void onSaveSearchAsSmartPlaylist();
     void openAcoustIdDialog(const QVector<Track>& tracks = QVector<Track>());
     void openHighlightRulesDialog();
+    void openAutoRateDialog();
+    void autoNumberTracks(const QVector<Track>& tracks);
     void toggleCompactPlayer();
     void embedExtraPictureForCurrentTrack();
     void setupMenuBar();
@@ -387,6 +389,7 @@ private:
     QLabel* m_npAlbumLabel = nullptr;
     QLabel* m_npFormatLabel = nullptr;
     StarRatingWidget* m_npRating = nullptr;
+    QPushButton* m_npLoveBtn = nullptr;
     WaveformWidget* m_waveform = nullptr;
     SpectrumWidget* m_spectrum = nullptr;
     QPushButton* m_autoDjBtn = nullptr;

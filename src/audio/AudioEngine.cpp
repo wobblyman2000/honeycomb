@@ -5,23 +5,32 @@
 
 namespace honeycomb {
 
+mpv_handle* AudioEngine::createMpvDeck() {
+    mpv_handle* h = mpv_create();
+    if (!h) return nullptr;
+    mpv_set_option_string(h, "vid", "no");
+    mpv_set_option_string(h, "audio-display", "no");
+    mpv_set_option_string(h, "gapless-audio", "yes");
+    mpv_set_option_string(h, "replaygain", "album");
+    if (mpv_initialize(h) < 0) {
+        mpv_destroy(h);
+        return nullptr;
+    }
+    return h;
+}
+
+void AudioEngine::stopFadeOutDeck() {
+    if (!m_fadeOutMpv) return;
+    const char* cmd[] = {"stop", nullptr};
+    mpv_command_async(m_fadeOutMpv, 0, cmd);
+}
+
 AudioEngine::AudioEngine(QObject* parent) : QObject(parent) {
     // libmpv requires C numeric locale
     std::setlocale(LC_NUMERIC, "C");
 
-    m_mpv = mpv_create();
+    m_mpv = createMpvDeck();
     if (!m_mpv) return;
-
-    mpv_set_option_string(m_mpv, "vid", "no");
-    mpv_set_option_string(m_mpv, "audio-display", "no");
-    mpv_set_option_string(m_mpv, "gapless-audio", "yes");
-    mpv_set_option_string(m_mpv, "replaygain", "album");
-
-    if (mpv_initialize(m_mpv) < 0) {
-        mpv_destroy(m_mpv);
-        m_mpv = nullptr;
-        return;
-    }
 
     mpv_observe_property(m_mpv, 0, "time-pos", MPV_FORMAT_DOUBLE);
     mpv_observe_property(m_mpv, 0, "duration", MPV_FORMAT_DOUBLE);
@@ -35,19 +44,30 @@ AudioEngine::AudioEngine(QObject* parent) : QObject(parent) {
         if (m_crossfadeSec <= 0) {
             m_fadeInTimer->stop();
             applyMpvVolume(m_userVolume);
+            stopFadeOutDeck();
             return;
         }
         m_fadeInElapsed += 0.05;
-        const double fadeDur = qMax(0.5, m_crossfadeSec * 0.5);
+        const double fadeDur = qMax(0.6, double(m_crossfadeSec));
         const double ratio = qBound(0.0, m_fadeInElapsed / fadeDur, 1.0);
         applyMpvVolume(m_userVolume * ratio);
+        if (m_fadeOutMpv) {
+            double outVol = qBound(0.0, m_fadeOutStartVol * (1.0 - ratio), 100.0);
+            mpv_set_property_async(m_fadeOutMpv, 0, "volume", MPV_FORMAT_DOUBLE, &outVol);
+        }
         if (ratio >= 1.0) {
             m_fadeInTimer->stop();
+            stopFadeOutDeck();
         }
     });
 }
 
 AudioEngine::~AudioEngine() {
+    if (m_fadeOutMpv) {
+        mpv_set_wakeup_callback(m_fadeOutMpv, nullptr, nullptr);
+        mpv_terminate_destroy(m_fadeOutMpv);
+        m_fadeOutMpv = nullptr;
+    }
     if (m_mpv) {
         mpv_set_wakeup_callback(m_mpv, nullptr, nullptr);
         mpv_terminate_destroy(m_mpv);
@@ -68,6 +88,7 @@ void AudioEngine::applyMpvVolume(double vol) {
 
 void AudioEngine::playFile(const QString& path) {
     if (!m_mpv) return;
+    const bool wasPlaying = (m_state == State::Playing);
     m_durationSec = 0.0;
     m_crossfadeTriggered = false;
     m_cueEndTriggered = false;
@@ -75,6 +96,28 @@ void AudioEngine::playFile(const QString& path) {
     m_cueStartSec = 0.0;
     m_cueEndSec = 0.0;
     m_fadeInTimer->stop();
+
+    // True dual-deck overlapping crossfade: keep outgoing track playing on m_fadeOutMpv while ramping down
+    if (m_crossfadeSec > 0 && wasPlaying) {
+        if (!m_fadeOutMpv) {
+            m_fadeOutMpv = createMpvDeck();
+        }
+        if (m_fadeOutMpv) {
+            stopFadeOutDeck();
+            mpv_set_wakeup_callback(m_mpv, nullptr, nullptr);
+            std::swap(m_mpv, m_fadeOutMpv);
+            mpv_observe_property(m_mpv, 0, "time-pos", MPV_FORMAT_DOUBLE);
+            mpv_observe_property(m_mpv, 0, "duration", MPV_FORMAT_DOUBLE);
+            mpv_observe_property(m_mpv, 0, "pause", MPV_FORMAT_FLAG);
+            mpv_set_wakeup_callback(m_mpv, &AudioEngine::onMpvWakeup, this);
+            setAudioDevice(m_audioDevice);
+            setReplayGain(m_replayGain);
+            rebuildAudioFilters();
+            m_fadeOutStartVol = double(m_userVolume);
+        }
+    } else {
+        stopFadeOutDeck();
+    }
 
     QString realPath = path;
     const int cueIdx = path.indexOf("#cue=");
@@ -88,7 +131,7 @@ void AudioEngine::playFile(const QString& path) {
         }
     }
 
-    if (m_crossfadeSec > 0) {
+    if (m_crossfadeSec > 0 && wasPlaying) {
         m_fadeInElapsed = 0.0;
         applyMpvVolume(0.0);
         m_fadeInTimer->start();
@@ -123,11 +166,13 @@ void AudioEngine::setPaused(bool paused) {
     if (!m_mpv) return;
     int flag = paused ? 1 : 0;
     mpv_set_property_async(m_mpv, 0, "pause", MPV_FORMAT_FLAG, &flag);
+    if (paused) stopFadeOutDeck();
 }
 
 void AudioEngine::stop() {
     if (!m_mpv) return;
     m_fadeInTimer->stop();
+    stopFadeOutDeck();
     m_crossfadeTriggered = false;
     m_cueEndTriggered = false;
     applyMpvVolume(m_userVolume);

@@ -70,7 +70,12 @@ private:
     void applyMpvVolume(double vol);
     void rebuildAudioFilters();
 
+    mpv_handle* createMpvDeck();
+    void stopFadeOutDeck();
+
     mpv_handle* m_mpv = nullptr;
+    mpv_handle* m_fadeOutMpv = nullptr;
+    double m_fadeOutStartVol = 85.0;
     State m_state = State::Stopped;
     ReplayGainMode m_replayGain = ReplayGainMode::Album;
     int m_crossfadeSec = 0;

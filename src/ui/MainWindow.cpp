@@ -3,6 +3,7 @@
 #include "AppIcon.h"
 #include "AppearanceDialog.h"
 #include "AutoOrganizeDialog.h"
+#include "AutoRateDialog.h"
 #include "AutoTagDialog.h"
 #include "AutoTagFilenameDialog.h"
 #include "BatchCoverArtDialog.h"
@@ -58,6 +59,7 @@
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QRandomGenerator>
+#include <QTemporaryDir>
 #include <QScrollArea>
 #include <QSettings>
 #include <QSplitter>
@@ -1023,12 +1025,35 @@ void MainWindow::setupUi() {
     m_npFormatLabel = new QLabel("", m_rightPane);
     m_npFormatLabel->setStyleSheet("color: #f5a623; font-size: 11px; font-weight: 600;");
     m_npRating = new StarRatingWidget(m_rightPane);
+    m_npLoveBtn = new QPushButton("♡", m_rightPane);
+    m_npLoveBtn->setCheckable(true);
+    m_npLoveBtn->setFixedSize(28, 26);
+    m_npLoveBtn->setToolTip("Love / Favorite current track");
+    m_npLoveBtn->setStyleSheet(
+        "QPushButton { background: transparent; border: none; font-size: 16px; color: #8c92a4; }"
+        "QPushButton:hover { color: #ff6b81; }"
+        "QPushButton:checked { color: #ff4757; }");
+    connect(m_npLoveBtn, &QPushButton::toggled, this, [this](bool on) {
+        m_npLoveBtn->setText(on ? "❤️" : "♡");
+        if (m_queueIndex >= 0 && m_queueIndex < m_queue.size()) {
+            m_queue[m_queueIndex].isLoved = on;
+            m_db.setTrackLoved(m_queue[m_queueIndex].id, on);
+            if (m_trackTable) m_trackTable->updateTrackLoved(m_queue[m_queueIndex].id, on);
+        }
+    });
+
+    auto* ratingLoveRow = new QHBoxLayout();
+    ratingLoveRow->setContentsMargins(0, 0, 0, 0);
+    ratingLoveRow->setSpacing(6);
+    ratingLoveRow->addWidget(m_npRating);
+    ratingLoveRow->addWidget(m_npLoveBtn);
+    ratingLoveRow->addStretch();
 
     rightLayout->addWidget(m_npTitleLabel);
     rightLayout->addWidget(m_npArtistLabel);
     rightLayout->addWidget(m_npAlbumLabel);
     rightLayout->addWidget(m_npFormatLabel);
-    rightLayout->addWidget(m_npRating);
+    rightLayout->addLayout(ratingLoveRow);
 
     m_waveform = new WaveformWidget(m_rightPane);
     connect(m_waveform, &WaveformWidget::seekRequested, this, &MainWindow::activeSeekSeconds);
@@ -2242,6 +2267,31 @@ void MainWindow::setupUi() {
             m_transportRating->setRating(rating);
         }
     });
+    connect(m_trackTable, &TrackTableView::trackLovedToggled, this, [this](int64_t trackId, bool loved) {
+        m_db.setTrackLoved(trackId, loved);
+        if (m_queueIndex >= 0 && m_queueIndex < m_queue.size() && m_queue[m_queueIndex].id == trackId) {
+            m_queue[m_queueIndex].isLoved = loved;
+            if (m_npLoveBtn) {
+                m_npLoveBtn->blockSignals(true);
+                m_npLoveBtn->setChecked(loved);
+                m_npLoveBtn->setText(loved ? "❤️" : "♡");
+                m_npLoveBtn->blockSignals(false);
+            }
+        }
+    });
+    connect(m_trackTable, &TrackTableView::trackInlineEdited, this, [this](const Track& updated) {
+        if (!checkPartyModeAllowed()) return;
+        writeTrackTagsToFile(updated);
+        m_db.upsertTracks({updated});
+        if (m_queueIndex >= 0 && m_queueIndex < m_queue.size() && m_queue[m_queueIndex].id == updated.id) {
+            m_queue[m_queueIndex] = updated;
+            updateNowPlayingPanel(updated);
+        }
+        if (m_scanStatusLabel) {
+            m_scanStatusLabel->setText(QString("Saved inline tag edit: %1").arg(updated.title));
+        }
+    });
+    connect(m_trackTable, &TrackTableView::autoNumberTracksRequested, this, &MainWindow::autoNumberTracks);
 
     auto applyNowPlayingRating = [this](int newRating) {
         if (m_queueIndex >= 0 && m_queueIndex < m_queue.size()) {
@@ -3251,6 +3301,12 @@ void MainWindow::playTrackAtIndex(int index) {
         if (m_currentDurationSec >= 600.0 || m_queue[m_queueIndex].format == "PODCAST") {
             m_db.saveResumePosition(m_queue[m_queueIndex].path, m_currentPosSec);
         }
+        // Record a skip if the user moved away early (3s .. 25% of a >20s track)
+        if (m_currentDurationSec > 20.0 && m_currentPosSec >= 3.0 &&
+            m_currentPosSec < m_currentDurationSec * 0.25) {
+            m_db.incrementSkipCount(m_queue[m_queueIndex].path);
+            m_queue[m_queueIndex].skipCount += 1;
+        }
     }
     m_queueIndex = index;
     const Track& t = m_queue[m_queueIndex];
@@ -3520,6 +3576,12 @@ void MainWindow::updateNowPlayingPanel(const Track& t) {
     m_npAlbumLabel->setText(t.year > 0 ? QString("%1 (%2)").arg(t.album).arg(t.year) : t.album);
     m_npFormatLabel->setText(QString("%1  •  %2 kbps").arg(t.format).arg(t.bitrate));
     m_npRating->setRating(t.rating);
+    if (m_npLoveBtn) {
+        m_npLoveBtn->blockSignals(true);
+        m_npLoveBtn->setChecked(t.isLoved);
+        m_npLoveBtn->setText(t.isLoved ? "❤️" : "♡");
+        m_npLoveBtn->blockSignals(false);
+    }
     if (m_transportTrackLabel) {
         m_transportTrackLabel->setText(QString("%1 — %2").arg(t.artist, t.title));
         m_transportTrackLabel->setToolTip(QString("%1 — %2 (%3)").arg(t.artist, t.title, t.album));
@@ -4559,6 +4621,7 @@ void MainWindow::setupMenuBar() {
     connect(toolsMenu->addAction("Identify Tracks (AcoustID Fingerprint)..."), &QAction::triggered, this, [this]() { openAcoustIdDialog(); });
     connect(toolsMenu->addAction("Analyze BPM (Tempo)..."), &QAction::triggered, this, [this]() { openBpmAnalyzer(); });
     connect(toolsMenu->addAction("Library Health & Duplicate Finder..."), &QAction::triggered, this, &MainWindow::openLibraryHealthDialog);
+    connect(toolsMenu->addAction("Auto-Rate Tracks (Smart Rating Engine)..."), &QAction::triggered, this, &MainWindow::openAutoRateDialog);
     connect(toolsMenu->addAction("Playlist Mixer..."), &QAction::triggered, this, &MainWindow::openPlaylistMixerDialog);
     connect(toolsMenu->addAction("Synced Lyrics Editor..."), &QAction::triggered, this, &MainWindow::openLyricsEditor);
 
@@ -4643,8 +4706,11 @@ void MainWindow::applyAdaptivePanelTint(QWidget* panel,
                                         const QPixmap& art,
                                         const QString& defaultStyle) {
     if (!panel) return;
-    if (!m_adaptivePanelTint || art.isNull()) {
+    if (art.isNull()) {
         panel->setStyleSheet(defaultStyle);
+        if (objectName == "rightPane" && m_spectrum) {
+            m_spectrum->setAccentColor(QColor("#f5a623"));
+        }
         return;
     }
 
@@ -4682,6 +4748,15 @@ void MainWindow::applyAdaptivePanelTint(QWidget* panel,
         r = qBound(0, static_cast<int>(rAll / totalPx), 255);
         g = qBound(0, static_cast<int>(gAll / totalPx), 255);
         b = qBound(0, static_cast<int>(bAll / totalPx), 255);
+    }
+
+    if (objectName == "rightPane" && m_spectrum) {
+        m_spectrum->setAccentColor(QColor(r, g, b));
+    }
+
+    if (!m_adaptivePanelTint) {
+        panel->setStyleSheet(defaultStyle);
+        return;
     }
 
     // Build a smooth, dark, high-contrast frosted tint matching the album cover's dominant color
@@ -4923,6 +4998,49 @@ void MainWindow::openHighlightRulesDialog() {
     HighlightRulesDialog dlg(this);
     if (dlg.exec() == QDialog::Accepted) {
         if (m_trackTable) m_trackTable->reloadHighlightRules();
+    }
+}
+
+void MainWindow::openAutoRateDialog() {
+    if (!checkPartyModeAllowed()) return;
+    AutoRateDialog dlg(&m_db, this);
+    dlg.exec();
+    if (dlg.hasChanges()) {
+        refreshCurrentView(false);
+    }
+}
+
+void MainWindow::autoNumberTracks(const QVector<Track>& tracks) {
+    if (!checkPartyModeAllowed()) return;
+    if (tracks.isEmpty()) return;
+
+    bool ok = false;
+    const int startNum = QInputDialog::getInt(
+        this, "Auto-Number Tracks",
+        QString("Sequentially number %1 selected track(s) in current order.\nStarting track number:").arg(tracks.size()),
+        1, 1, 999, 1, &ok);
+    if (!ok) return;
+
+    QVector<Track> updated;
+    updated.reserve(tracks.size());
+    int savedFiles = 0;
+    for (int i = 0; i < tracks.size(); ++i) {
+        Track t = tracks[i];
+        t.trackNumber = startNum + i;
+        if (writeTrackTagsToFile(t)) {
+            ++savedFiles;
+        }
+        updated.append(t);
+    }
+    m_db.upsertTracks(updated);
+    refreshCurrentView(false);
+    if (m_scanStatusLabel) {
+        m_scanStatusLabel->setText(
+            QString("Auto-numbered %1 track(s) (%2..%3, %4 file tag(s) updated)")
+                .arg(updated.size())
+                .arg(startNum)
+                .arg(startNum + updated.size() - 1)
+                .arg(savedFiles));
     }
 }
 
@@ -5493,6 +5611,7 @@ void MainWindow::rebuildLibraryMenu() {
     connect(m_libraryMenu->addAction("Identify Tracks (AcoustID Fingerprint)..."), &QAction::triggered, this, [this]() { openAcoustIdDialog(); });
     connect(m_libraryMenu->addAction("Track Highlighting Rules..."), &QAction::triggered, this, &MainWindow::openHighlightRulesDialog);
     connect(m_libraryMenu->addAction("Library Health & Duplicate Finder..."), &QAction::triggered, this, &MainWindow::openLibraryHealthDialog);
+    connect(m_libraryMenu->addAction("Auto-Rate Tracks (Smart Rating Engine)..."), &QAction::triggered, this, &MainWindow::openAutoRateDialog);
     connect(m_libraryMenu->addAction("Playlist Mixer..."), &QAction::triggered, this, &MainWindow::openPlaylistMixerDialog);
     connect(m_libraryMenu->addAction("Analyze BPM (Tempo)..."), &QAction::triggered, this, [this]() { openBpmAnalyzer(); });
     connect(m_libraryMenu->addAction("Rip Audio CD..."), &QAction::triggered, this, &MainWindow::openCdRipperDialog);
@@ -6019,23 +6138,59 @@ void MainWindow::backupLibrary() {
         "Backup Archive (*.tar.gz)");
     if (dest.isEmpty()) return;
 
-    // Collect DB files in m_dataDir (exclude art_cache to keep backup fast and compact)
-    QStringList items;
+    // Flush current settings to disk before copying Honeycomb.conf
+    saveSession();
+    QSettings settings("Honeycomb", "Honeycomb");
+    settings.sync();
+    const QString confPath = settings.fileName();
+
+    QTemporaryDir stageDir;
+    if (!stageDir.isValid()) {
+        QMessageBox::warning(this, "Backup Failed", "Could not create temporary staging directory.");
+        return;
+    }
+
+    int dbCount = 0;
     QDir dataDir(m_dataDir);
     for (const QString& f : dataDir.entryList({"*.db", "*.db-wal", "*.db-shm"}, QDir::Files)) {
-        items.append(f);
+        if (QFile::copy(dataDir.filePath(f), stageDir.filePath(f))) {
+            ++dbCount;
+        }
     }
-    if (items.isEmpty()) {
+    if (dbCount == 0) {
         QMessageBox::warning(this, "Backup Library", "No database files found to back up.");
         return;
     }
 
-    QStringList args = {"-czf", dest, "-C", m_dataDir};
-    args.append(items);
-    const int rc = QProcess::execute("tar", args);
+    bool bundledConf = false;
+    if (!confPath.isEmpty() && QFileInfo::exists(confPath)) {
+        bundledConf = QFile::copy(confPath, stageDir.filePath("Honeycomb.conf"));
+    }
+
+    int thumbCount = 0;
+    const QString thumbsSrc = m_dataDir + "/collection_thumbs";
+    if (QDir(thumbsSrc).exists()) {
+        QDir().mkpath(stageDir.filePath("collection_thumbs"));
+        QDir srcDir(thumbsSrc);
+        for (const QString& tf : srcDir.entryList(QDir::Files)) {
+            if (QFile::copy(srcDir.filePath(tf), stageDir.filePath("collection_thumbs/" + tf))) {
+                ++thumbCount;
+            }
+        }
+    }
+
+    const int rc = QProcess::execute("tar", {"-czf", dest, "-C", stageDir.path(), "."});
     if (rc == 0) {
-        QMessageBox::information(this, "Backup Complete",
-                                 QString("Library database, collections, playlists, ratings, and history backed up to:\n%1").arg(dest));
+        QMessageBox::information(
+            this, "Backup Complete",
+            QString("Full backup saved to:\n%1\n\nIncluded:\n"
+                    "• %2 database file(s) (tracks, collections, playlists, ratings, history)\n"
+                    "• Preferences & settings (Honeycomb.conf): %3\n"
+                    "• %4 custom collection thumbnail(s)")
+                .arg(dest)
+                .arg(dbCount)
+                .arg(bundledConf ? "Yes" : "Not found")
+                .arg(thumbCount));
     } else {
         QMessageBox::warning(this, "Backup Failed", "Could not create tar.gz backup archive.");
     }
@@ -6050,15 +6205,63 @@ void MainWindow::restoreLibrary() {
     if (archive.isEmpty()) return;
 
     const auto ans = QMessageBox::question(
-        this, "Restore Library",
-        "Restoring from this backup will replace your current Honeycomb database(s).\nContinue?",
+        this, "Restore Library & Settings",
+        "Restoring from this backup will replace your current Honeycomb database(s), "
+        "settings, themes, and custom collection thumbnails.\nContinue?",
         QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel);
     if (ans != QMessageBox::Yes) return;
+
+    QTemporaryDir extractDir;
+    if (!extractDir.isValid()) {
+        QMessageBox::warning(this, "Restore Failed", "Could not create temporary extraction directory.");
+        return;
+    }
+
+    const int rc = QProcess::execute("tar", {"-xzf", archive, "-C", extractDir.path()});
+    if (rc != 0) {
+        QMessageBox::warning(this, "Restore Failed", "tar reported an error while extracting the backup.");
+        return;
+    }
 
     activeStop();
     m_db.close();
 
-    const int rc = QProcess::execute("tar", {"-xzf", archive, "-C", m_dataDir});
+    // Restore database files
+    QDir extDir(extractDir.path());
+    for (const QString& f : extDir.entryList({"*.db", "*.db-wal", "*.db-shm"}, QDir::Files)) {
+        const QString dst = m_dataDir + "/" + f;
+        QFile::remove(dst);
+        QFile::copy(extDir.filePath(f), dst);
+    }
+
+    // Restore collection thumbnails if present
+    const QString extThumbs = extractDir.filePath("collection_thumbs");
+    if (QDir(extThumbs).exists()) {
+        const QString dstThumbs = m_dataDir + "/collection_thumbs";
+        QDir().mkpath(dstThumbs);
+        QDir tDir(extThumbs);
+        for (const QString& tf : tDir.entryList(QDir::Files)) {
+            const QString dst = dstThumbs + "/" + tf;
+            QFile::remove(dst);
+            QFile::copy(tDir.filePath(tf), dst);
+        }
+    }
+
+    // Restore Honeycomb.conf settings if present
+    const QString extConf = extractDir.filePath("Honeycomb.conf");
+    bool restoredConf = false;
+    if (QFileInfo::exists(extConf)) {
+        QSettings settings("Honeycomb", "Honeycomb");
+        const QString confPath = settings.fileName();
+        if (!confPath.isEmpty()) {
+            QDir().mkpath(QFileInfo(confPath).absolutePath());
+            QFile::remove(confPath);
+            restoredConf = QFile::copy(extConf, confPath);
+            settings.sync();
+        }
+    }
+
+    loadLibraryProfiles();
     QString activeDb = m_dataDir + "/honeycomb.db";
     for (const auto& p : m_libraries) {
         if (p.id == m_activeLibraryId) {
@@ -6067,15 +6270,20 @@ void MainWindow::restoreLibrary() {
         }
     }
     m_db.open(activeDb);
+    if (restoredConf) {
+        ThemeManager::applySavedTheme(qApp);
+        applyUiPreferences(ThemeManager::loadPreferences());
+        reloadShortcuts();
+    }
+    rebuildLibraryMenu();
     loadCollectionsSidebar();
     if (!m_collections.isEmpty()) activateCollection(m_collections.first().id);
     m_scanStatusLabel->setText(QString("%1 tracks in library").arg(m_db.trackCount()));
 
-    if (rc == 0) {
-        QMessageBox::information(this, "Restore Complete", "Library restored successfully!");
-    } else {
-        QMessageBox::warning(this, "Restore Warning", "tar reported an error while extracting the backup.");
-    }
+    QMessageBox::information(
+        this, "Restore Complete",
+        QString("Library database%1 restored successfully!")
+            .arg(restoredConf ? ", settings, themes, and collection thumbnails" : ""));
 }
 
 void MainWindow::closeEvent(QCloseEvent* event) {

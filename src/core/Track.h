@@ -23,6 +23,8 @@ struct Track {
     QString format;
     int rating = 0; // 0..10 (half-star units: 0 = unrated, 1 = 0.5★, ..., 10 = 5.0★)
     int playCount = 0;
+    int skipCount = 0;
+    bool isLoved = false;
     int64_t dateAdded = 0; // Unix timestamp (seconds)
     int64_t lastPlayed = 0;
     bool isCompilation = false;
