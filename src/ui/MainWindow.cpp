@@ -1022,6 +1022,7 @@ void MainWindow::setupUi() {
     m_npArtistLabel->setStyleSheet("color: #c4c8d4;");
     m_npAlbumLabel = new QLabel("", m_rightPane);
     m_npAlbumLabel->setStyleSheet("color: #8c92a4; font-size: 12px;");
+    m_npAlbumLabel->setWordWrap(true);
     m_npFormatLabel = new QLabel("", m_rightPane);
     m_npFormatLabel->setStyleSheet("color: #f5a623; font-size: 11px; font-weight: 600;");
     m_npRating = new StarRatingWidget(m_rightPane);
@@ -2561,16 +2562,35 @@ void MainWindow::activateCollection(const QString& id) {
         }
     }
 
-    for (const auto& c : m_collections) {
+    for (auto& c : m_collections) {
         if (c.id == id) {
+            // One-time heal for collections previously saved with the old m_sortCombo index bug
+            if (c.id == "sys_recently_played" && c.sortOrder == SortOrder::TrackTitle) {
+                QSettings mig("Honeycomb", "Honeycomb");
+                if (!mig.value("migrations/healedRecentlyPlayedSort", false).toBool()) {
+                    c.sortOrder = SortOrder::RecentlyPlayed;
+                    m_db.saveCollection(c);
+                    mig.setValue("migrations/healedRecentlyPlayedSort", true);
+                }
+            } else if (c.id == "sys_recent" && c.sortOrder == SortOrder::AlbumTitle) {
+                QSettings mig("Honeycomb", "Honeycomb");
+                if (!mig.value("migrations/healedRecentlyAddedSort", false).toBool()) {
+                    c.sortOrder = SortOrder::RecentlyAdded;
+                    m_db.saveCollection(c);
+                    mig.setValue("migrations/healedRecentlyAddedSort", true);
+                }
+            }
+
             m_viewModeCombo->blockSignals(true);
             m_sortCombo->blockSignals(true);
             m_artZoomSlider->blockSignals(true);
             m_colBrowserBtn->blockSignals(true);
             m_groupByFolderBtn->blockSignals(true);
 
-            m_viewModeCombo->setCurrentIndex(static_cast<int>(c.viewMode));
-            m_sortCombo->setCurrentIndex(static_cast<int>(c.sortOrder));
+            const int vmIdx = m_viewModeCombo->findData(static_cast<int>(c.viewMode));
+            if (vmIdx >= 0) m_viewModeCombo->setCurrentIndex(vmIdx);
+            const int sortIdx = m_sortCombo->findData(static_cast<int>(c.sortOrder));
+            if (sortIdx >= 0) m_sortCombo->setCurrentIndex(sortIdx);
             m_artZoomSlider->setValue(c.artworkSize);
             m_albumGrid->setArtworkSize(c.artworkSize);
             m_colBrowserBtn->setChecked(c.showColumnBrowser);
@@ -2764,6 +2784,8 @@ void MainWindow::refreshCurrentView(bool resetColumnBrowser) {
     auto albumsFromTracks = [&](const QVector<Track>& tracks) {
         QHash<QString, Album> map;
         QHash<QString, QSet<QString>> artistsPerKey;
+        QHash<QString, int64_t> maxLastPlayed;
+        QHash<QString, int64_t> maxDateAdded;
         for (const Track& t : tracks) {
             QString key;
             if (groupByFolder) {
@@ -2822,20 +2844,68 @@ void MainWindow::refreshCurrentView(bool resetColumnBrowser) {
                     if (it.value().artHash.isEmpty() && !t.artHash.isEmpty()) it.value().artHash = t.artHash;
                 }
             }
+            if (t.lastPlayed > maxLastPlayed.value(key, 0)) maxLastPlayed[key] = t.lastPlayed;
+            if (t.dateAdded > maxDateAdded.value(key, 0)) maxDateAdded[key] = t.dateAdded;
         }
-        QVector<Album> out;
-        out.reserve(map.size());
+        struct AlbumSortEntry {
+            Album album;
+            int64_t lastPlayed = 0;
+            int64_t dateAdded = 0;
+        };
+        QVector<AlbumSortEntry> entries;
+        entries.reserve(map.size());
         for (auto it = map.begin(); it != map.end(); ++it) {
             Album a = it.value();
             if (groupByFolder && artistsPerKey[it.key()].size() > 1) a.albumArtist = "Various Artists";
-            out.append(a);
+            entries.append({a, maxLastPlayed.value(it.key(), 0), maxDateAdded.value(it.key(), 0)});
         }
-        std::sort(out.begin(), out.end(), [](const Album& a, const Album& b) {
-            const int c = a.albumArtist.compare(b.albumArtist, Qt::CaseInsensitive);
-            if (c != 0) return c < 0;
-            if (a.year != b.year) return a.year < b.year;
-            return a.album.compare(b.album, Qt::CaseInsensitive) < 0;
+        std::sort(entries.begin(), entries.end(), [sort](const AlbumSortEntry& x, const AlbumSortEntry& y) {
+            const Album& a = x.album;
+            const Album& b = y.album;
+            switch (sort) {
+            case SortOrder::RecentlyPlayed:
+                if (x.lastPlayed != y.lastPlayed) return x.lastPlayed > y.lastPlayed;
+                return a.album.compare(b.album, Qt::CaseInsensitive) < 0;
+            case SortOrder::RecentlyAdded:
+                if (x.dateAdded != y.dateAdded) return x.dateAdded > y.dateAdded;
+                return a.album.compare(b.album, Qt::CaseInsensitive) < 0;
+            case SortOrder::YearDesc:
+                if (a.year != b.year) return a.year > b.year;
+                return a.album.compare(b.album, Qt::CaseInsensitive) < 0;
+            case SortOrder::AlbumTitle:
+            case SortOrder::TrackTitle: {
+                const int c = a.album.compare(b.album, Qt::CaseInsensitive);
+                if (c != 0) return c < 0;
+                return a.albumArtist.compare(b.albumArtist, Qt::CaseInsensitive) < 0;
+            }
+            case SortOrder::AlbumTypeYear: {
+                const int tc = a.albumType.compare(b.albumType, Qt::CaseInsensitive);
+                if (tc != 0) return tc < 0;
+                const int ac = a.albumArtist.compare(b.albumArtist, Qt::CaseInsensitive);
+                if (ac != 0) return ac < 0;
+                if (a.year != b.year) return a.year < b.year;
+                return a.album.compare(b.album, Qt::CaseInsensitive) < 0;
+            }
+            case SortOrder::AlbumArtistTypeYear: {
+                const int ac = a.albumArtist.compare(b.albumArtist, Qt::CaseInsensitive);
+                if (ac != 0) return ac < 0;
+                const int tc = a.albumType.compare(b.albumType, Qt::CaseInsensitive);
+                if (tc != 0) return tc < 0;
+                if (a.year != b.year) return a.year < b.year;
+                return a.album.compare(b.album, Qt::CaseInsensitive) < 0;
+            }
+            case SortOrder::AlbumArtistYear:
+            default: {
+                const int c = a.albumArtist.compare(b.albumArtist, Qt::CaseInsensitive);
+                if (c != 0) return c < 0;
+                if (a.year != b.year) return a.year < b.year;
+                return a.album.compare(b.album, Qt::CaseInsensitive) < 0;
+            }
+            }
         });
+        QVector<Album> out;
+        out.reserve(entries.size());
+        for (const auto& e : entries) out.append(e.album);
         return out;
     };
 
@@ -3600,7 +3670,14 @@ void MainWindow::updateNowPlayingPanel(const Track& t) {
     applyAdaptivePanelTint(m_rightPane, "rightPane", npArt, QString());
     m_npTitleLabel->setText(t.title);
     m_npArtistLabel->setText(t.artist);
-    m_npAlbumLabel->setText(t.year > 0 ? QString("%1 (%2)").arg(t.album).arg(t.year) : t.album);
+    const QString discSub = !t.discSubtitle.trimmed().isEmpty()
+                                ? t.discSubtitle.trimmed()
+                                : readDiscSubtitleFromFile(t.path);
+    QString npAlbText = t.year > 0 ? QString("%1 (%2)").arg(t.album).arg(t.year) : t.album;
+    if (!discSub.isEmpty()) {
+        npAlbText += QString("\nDisc %1 — %2").arg(qMax(1, t.discNumber)).arg(discSub);
+    }
+    m_npAlbumLabel->setText(npAlbText);
     m_npFormatLabel->setText(QString("%1  •  %2 kbps").arg(t.format).arg(t.bitrate));
     m_npRating->setRating(t.rating);
     if (m_npLoveBtn) {
@@ -3614,16 +3691,26 @@ void MainWindow::updateNowPlayingPanel(const Track& t) {
         m_transportTrackLabel->setToolTip(QString("%1 — %2 (%3)").arg(t.artist, t.title, t.album));
     }
     if (m_transportRating) m_transportRating->setRating(t.rating);
-    if (m_nowPlayingPage) m_nowPlayingPage->updateNowPlaying(t);
+    if (m_nowPlayingPage) {
+        Track npTrack = t;
+        if (npTrack.discSubtitle.isEmpty() && !discSub.isEmpty()) npTrack.discSubtitle = discSub;
+        m_nowPlayingPage->updateNowPlaying(npTrack);
+    }
     if (m_waveform) m_waveform->setTrack(t.path, t.durationMs / 1000.0);
     if (m_spectrum) m_spectrum->setTrack(t.path);
     if (m_detailsLabel) {
         const qint64 bytes = QFileInfo(t.path).size();
         const double mb = bytes / (1024.0 * 1024.0);
+        const QString discRow = discSub.isEmpty()
+                                    ? QString()
+                                    : QString("<b>Disc Subtitle:</b> Disc %1 — %2<br>")
+                                          .arg(qMax(1, t.discNumber))
+                                          .arg(discSub.toHtmlEscaped());
         m_detailsLabel->setText(QString(
             "<b>Title:</b> %1<br>"
             "<b>Artist:</b> %2<br>"
             "<b>Album:</b> %3<br>"
+            "%14"
             "<b>Album Artist:</b> %4<br>"
             "<b>Genre:</b> %5<br>"
             "<b>Year:</b> %6<br>"
@@ -3645,7 +3732,8 @@ void MainWindow::updateNowPlayingPanel(const Track& t) {
             .arg(formatMs(t.durationMs))
             .arg(mb, 0, 'f', 2)
             .arg(t.playCount)
-            .arg(t.path.toHtmlEscaped()));
+            .arg(t.path.toHtmlEscaped())
+            .arg(discRow));
     }
 
     reloadCurrentLyrics();
@@ -3796,6 +3884,11 @@ void MainWindow::refreshQueueWidget() {
             numStr = QString("%1. ").arg(i + 1, 2, 10, QChar('0'));
         }
         auto* item = new QListWidgetItem(prefix + numStr + t.title + " — " + t.artist);
+        QString tip = QString("%1 — %2\n%3").arg(t.artist, t.title, t.album);
+        if (!t.discSubtitle.trimmed().isEmpty()) {
+            tip += QString(" (Disc %1 — %2)").arg(qMax(1, t.discNumber)).arg(t.discSubtitle.trimmed());
+        }
+        item->setToolTip(tip);
         if (m_showQueueArtwork && m_artCache && !t.artHash.isEmpty()) {
             auto it = iconCache.find(t.artHash);
             if (it == iconCache.end()) {

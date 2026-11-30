@@ -206,7 +206,11 @@ NowPlayingPage::NowPlayingPage(Database* db, ArtCache* artCache, QWidget* parent
 void NowPlayingPage::updateNowPlaying(const Track& track) {
     m_titleLabel->setText(track.title.isEmpty() ? "Unknown Title" : track.title);
     m_artistLabel->setText(track.artist.isEmpty() ? "Unknown Artist" : track.artist);
-    m_albumLabel->setText(track.year > 0 ? QString("%1 (%2)").arg(track.album).arg(track.year) : track.album);
+    QString albText = track.year > 0 ? QString("%1 (%2)").arg(track.album).arg(track.year) : track.album;
+    if (!track.discSubtitle.trimmed().isEmpty()) {
+        albText += QString("  —  Disc %1: %2").arg(qMax(1, track.discNumber)).arg(track.discSubtitle.trimmed());
+    }
+    m_albumLabel->setText(albText);
 
     QStringList tech;
     if (!track.format.isEmpty()) tech << track.format.toUpper();
