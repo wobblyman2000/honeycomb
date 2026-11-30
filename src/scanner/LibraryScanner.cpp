@@ -187,6 +187,8 @@ Track scanFile(const QFileInfo& fi, const QString& artCacheDir, QHash<QString, Q
     };
     const QString multiArtist = readMultiTag("ARTIST");
     if (!multiArtist.isEmpty()) t.artist = multiArtist;
+    const QString multiAlbumArtist = readMultiTag("ALBUMARTIST");
+    if (!multiAlbumArtist.isEmpty()) t.albumArtist = multiAlbumArtist;
     const QString multiGenre = readMultiTag("GENRE");
     if (!multiGenre.isEmpty()) t.genre = multiGenre;
 

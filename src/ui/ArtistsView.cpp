@@ -219,22 +219,36 @@ void ArtistsView::setTracks(const QVector<Track>& tracks) {
     QHash<QString, QSet<QString>> albumsPerArtist;
 
     for (const Track& t : tracks) {
-        QString a = !t.albumArtist.trimmed().isEmpty() ? t.albumArtist.trimmed() : t.artist.trimmed();
-        if (a.isEmpty()) a = "Unknown Artist";
-        const QString key = a.toLower();
-        auto it = m_groups.find(key);
-        if (it == m_groups.end()) {
-            ArtistGroup g;
-            g.name = a;
-            g.artHash = t.artHash;
-            g.samplePath = t.path;
-            g.tracks.append(t);
-            m_groups.insert(key, g);
+        const QString raw = !t.albumArtist.trimmed().isEmpty() ? t.albumArtist.trimmed() : t.artist.trimmed();
+        QStringList artistNames;
+        if (raw.isEmpty()) {
+            artistNames.append("Unknown Artist");
         } else {
-            it->tracks.append(t);
-            if (it->artHash.isEmpty() && !t.artHash.isEmpty()) it->artHash = t.artHash;
+            for (const QString& part : raw.split(';', Qt::SkipEmptyParts)) {
+                const QString clean = part.trimmed();
+                if (!clean.isEmpty()) artistNames.append(clean);
+            }
+            if (artistNames.isEmpty()) artistNames.append("Unknown Artist");
         }
-        albumsPerArtist[key].insert(t.album.toLower());
+        QSet<QString> seenForTrack;
+        for (const QString& a : artistNames) {
+            const QString key = a.toLower();
+            if (seenForTrack.contains(key)) continue;
+            seenForTrack.insert(key);
+            auto it = m_groups.find(key);
+            if (it == m_groups.end()) {
+                ArtistGroup g;
+                g.name = a;
+                g.artHash = t.artHash;
+                g.samplePath = t.path;
+                g.tracks.append(t);
+                m_groups.insert(key, g);
+            } else {
+                it->tracks.append(t);
+                if (it->artHash.isEmpty() && !t.artHash.isEmpty()) it->artHash = t.artHash;
+            }
+            albumsPerArtist[key].insert(t.album.toLower());
+        }
     }
     for (auto it = m_groups.begin(); it != m_groups.end(); ++it) {
         it->albumCount = albumsPerArtist.value(it.key()).size();

@@ -157,12 +157,11 @@ bool writeTrackTagsToFile(const Track& t) {
         }
     };
 
-    setOrErase("ALBUMARTIST", t.albumArtist);
     setOrErase("DISCNUMBER", t.discNumber > 0 ? QString::number(t.discNumber) : QString());
     setOrErase("DISCSUBTITLE", t.discSubtitle);
     setOrErase("COMPILATION", t.isCompilation ? QString("1") : QString());
 
-    // MusicBee-style multi-value Artist, Genre & Album Type support: split on ';' and write true multi-value frames
+    // MusicBee-style multi-value Artist, Album Artist, Genre & Album Type support: split on ';' and write true multi-value frames
     auto setMultiValue = [&](const char* key, const QString& raw) {
         TagLib::StringList list;
         for (const QString& part : raw.split(';', Qt::SkipEmptyParts)) {
@@ -173,6 +172,7 @@ bool writeTrackTagsToFile(const Track& t) {
         else props.replace(key, list);
     };
     setMultiValue("ARTIST", t.artist);
+    setMultiValue("ALBUMARTIST", t.albumArtist);
     setMultiValue("GENRE", t.genre);
     setMultiValue("RELEASETYPE", t.albumType);
     if (t.albumType.trimmed().isEmpty()) {

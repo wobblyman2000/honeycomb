@@ -857,12 +857,15 @@ QStringList Database::distinctValuesForField(FilterField field) const {
         return out;
     }
 
-    if (field == FilterField::Genre || field == FilterField::Artist || field == FilterField::AlbumType) {
+    if (field == FilterField::Genre || field == FilterField::Artist ||
+        field == FilterField::AlbumArtist || field == FilterField::AlbumType) {
         const char* colSql = (field == FilterField::Genre)
                                  ? "SELECT DISTINCT genre FROM tracks WHERE is_inbox = 0 AND genre != ''"
                                  : (field == FilterField::Artist)
                                        ? "SELECT DISTINCT artist FROM tracks WHERE is_inbox = 0 AND artist != ''"
-                                       : "SELECT DISTINCT album_type FROM tracks WHERE is_inbox = 0 AND album_type != ''";
+                                       : (field == FilterField::AlbumArtist)
+                                             ? "SELECT DISTINCT COALESCE(NULLIF(album_artist, ''), artist) FROM tracks WHERE is_inbox = 0 AND COALESCE(NULLIF(album_artist, ''), artist) != ''"
+                                             : "SELECT DISTINCT album_type FROM tracks WHERE is_inbox = 0 AND album_type != ''";
         QSet<QString> seenLower;
         sqlite3_stmt* stmt = nullptr;
         if (sqlite3_prepare_v2(m_db, colSql, -1, &stmt, nullptr) == SQLITE_OK) {

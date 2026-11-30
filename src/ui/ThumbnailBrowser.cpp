@@ -284,8 +284,14 @@ QStringList ThumbnailBrowser::valuesForTrack(const Track& t, const QString& cate
         if (t.isCompilation || t.albumArtist.compare("Various Artists", Qt::CaseInsensitive) == 0) {
             return {"Various Artists"};
         }
-        const QString aa = !t.albumArtist.isEmpty() ? t.albumArtist : t.artist;
-        return {aa.isEmpty() ? "Unknown Artist" : aa};
+        const QString aa = !t.albumArtist.trimmed().isEmpty() ? t.albumArtist : t.artist;
+        if (aa.trimmed().isEmpty()) return {"Unknown Artist"};
+        QStringList out;
+        for (const QString& p : aa.split(';', Qt::SkipEmptyParts)) {
+            const QString a = p.trimmed();
+            if (!a.isEmpty()) out.append(a);
+        }
+        return out.isEmpty() ? QStringList{"Unknown Artist"} : out;
     }
     if (categoryKey == "artist") {
         if (t.artist.trimmed().isEmpty()) return {"Unknown Artist"};

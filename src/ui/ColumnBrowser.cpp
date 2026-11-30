@@ -144,6 +144,25 @@ void ColumnBrowser::rebuildGenres() {
     m_genreList->blockSignals(false);
 }
 
+static QStringList splitAlbumArtists(const Track& t) {
+    const QString raw = normalizedAlbumArtist(t);
+    if (raw == "Various Artists" || raw == "Unknown Artist") return {raw};
+    QStringList out;
+    for (const QString& part : raw.split(';', Qt::SkipEmptyParts)) {
+        const QString clean = part.trimmed();
+        if (!clean.isEmpty()) out.append(clean);
+    }
+    return out.isEmpty() ? QStringList{"Unknown Artist"} : out;
+}
+
+static bool trackMatchesAlbumArtist(const Track& t, const QString& selected) {
+    if (selected.isEmpty()) return true;
+    for (const QString& a : splitAlbumArtists(t)) {
+        if (a.compare(selected, Qt::CaseInsensitive) == 0) return true;
+    }
+    return false;
+}
+
 void ColumnBrowser::rebuildAlbumArtists() {
     m_artistList->blockSignals(true);
     m_artistList->clear();
@@ -152,10 +171,11 @@ void ColumnBrowser::rebuildAlbumArtists() {
     QStringList artists;
     for (const Track& t : m_tracks) {
         if (!trackMatchesGenre(t, m_selectedGenre)) continue;
-        const QString aa = normalizedAlbumArtist(t);
-        if (!seen.contains(aa.toLower())) {
-            seen.insert(aa.toLower());
-            artists.append(aa);
+        for (const QString& aa : splitAlbumArtists(t)) {
+            if (!seen.contains(aa.toLower())) {
+                seen.insert(aa.toLower());
+                artists.append(aa);
+            }
         }
     }
     std::sort(artists.begin(), artists.end(), [](const QString& a, const QString& b) {
@@ -180,9 +200,7 @@ void ColumnBrowser::rebuildAlbums() {
     QStringList albums;
     for (const Track& t : m_tracks) {
         if (!trackMatchesGenre(t, m_selectedGenre)) continue;
-        if (!m_selectedAlbumArtist.isEmpty()) {
-            if (normalizedAlbumArtist(t).compare(m_selectedAlbumArtist, Qt::CaseInsensitive) != 0) continue;
-        }
+        if (!trackMatchesAlbumArtist(t, m_selectedAlbumArtist)) continue;
         const QString alb = t.album.isEmpty() ? "Unknown Album" : t.album;
         if (!seen.contains(alb.toLower())) {
             seen.insert(alb.toLower());

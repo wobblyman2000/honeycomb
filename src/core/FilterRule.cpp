@@ -104,11 +104,14 @@ QString compileCondition(const RuleCondition& c, QVariantList& bindValues) {
         }
     }
 
-    // Multi-value semicolon-separated Genre, Artist & AlbumType matching (MusicBee style: "Rock; Classic Rock", "Box Set; Soundtrack")
-    if ((c.field == FilterField::Genre || c.field == FilterField::Artist || c.field == FilterField::AlbumType) &&
+    // Multi-value semicolon-separated Genre, Artist, AlbumArtist & AlbumType matching (MusicBee style: "Jon English; Mario Millo")
+    if ((c.field == FilterField::Genre || c.field == FilterField::Artist ||
+         c.field == FilterField::AlbumArtist || c.field == FilterField::AlbumType) &&
         (c.op == FilterOp::Is || c.op == FilterOp::IsNot || c.op == FilterOp::IsAnyOf || c.op == FilterOp::IsNotAnyOf)) {
-        const QString colName = columnForField(c.field);
-        const QString normExpr = QString("(';' || REPLACE(REPLACE(LOWER(%1), ' ;', ';'), '; ', ';') || ';')").arg(colName);
+        const QString colExpr = (c.field == FilterField::AlbumArtist)
+                                    ? QStringLiteral("COALESCE(NULLIF(album_artist, ''), artist)")
+                                    : columnForField(c.field);
+        const QString normExpr = QString("(';' || REPLACE(REPLACE(LOWER(%1), ' ;', ';'), '; ', ';') || ';')").arg(colExpr);
         auto makeSingleTokenMatch = [&](const QString& val) {
             bindValues.append(QString("%;%1;%").arg(escapeLike(val.trimmed().toLower())));
             return normExpr + " LIKE ? ESCAPE '\\'";
