@@ -505,6 +505,65 @@ TagEditorDialog::TagEditorDialog(const QVector<Track>& tracks,
         splitter->setStretchFactor(1, 1);
     }
 
+    // Live-sync top-pane edits straight into the track table (selected rows, or all rows if none selected)
+    auto applyFieldLive = [this](int col, const QString& val) {
+        if (!m_batch || !m_trackTable) return;
+        QList<int> rows;
+        if (m_trackTable->selectionModel()) {
+            const auto selRows = m_trackTable->selectionModel()->selectedRows();
+            for (const auto& idx : selRows) rows.append(idx.row());
+        }
+        if (rows.isEmpty()) {
+            for (int r = 0; r < m_trackTable->rowCount(); ++r) rows.append(r);
+        }
+        for (int r : rows) {
+            if (auto* it = m_trackTable->item(r, col)) {
+                it->setText(val);
+            } else {
+                m_trackTable->setItem(r, col, new QTableWidgetItem(val));
+            }
+        }
+    };
+
+    if (m_batch) {
+        connect(m_spinDisc, QOverload<int>::of(&QSpinBox::valueChanged), this, [applyFieldLive](int v) {
+            applyFieldLive(0, QString::number(qMax(1, v)));
+        });
+        connect(m_spinTrack, QOverload<int>::of(&QSpinBox::valueChanged), this, [applyFieldLive](int v) {
+            applyFieldLive(1, v > 0 ? QString::number(v) : QString());
+        });
+        connect(m_editTitle, &QLineEdit::textEdited, this, [applyFieldLive](const QString& s) {
+            applyFieldLive(2, s.trimmed());
+        });
+        connect(m_editArtist, &QLineEdit::textEdited, this, [applyFieldLive](const QString& s) {
+            applyFieldLive(3, s.trimmed());
+        });
+        connect(m_editAlbum, &QLineEdit::textEdited, this, [applyFieldLive](const QString& s) {
+            applyFieldLive(4, s.trimmed());
+        });
+        connect(m_editAlbumArtist, &QLineEdit::textEdited, this, [applyFieldLive](const QString& s) {
+            applyFieldLive(5, s.trimmed());
+        });
+        connect(m_editGenre, &QLineEdit::textEdited, this, [applyFieldLive](const QString& s) {
+            applyFieldLive(6, s.trimmed());
+        });
+        connect(m_spinYear, QOverload<int>::of(&QSpinBox::valueChanged), this, [applyFieldLive](int v) {
+            applyFieldLive(7, v > 0 ? QString::number(v) : QString());
+        });
+        connect(m_editDiscSubtitle, &QLineEdit::textEdited, this, [applyFieldLive](const QString& s) {
+            applyFieldLive(8, s.trimmed());
+        });
+        connect(m_comboAlbumType, &QComboBox::editTextChanged, this, [applyFieldLive](const QString& s) {
+            applyFieldLive(9, s.trimmed());
+        });
+        connect(m_editMood, &QLineEdit::textEdited, this, [applyFieldLive](const QString& s) {
+            applyFieldLive(10, s.trimmed());
+        });
+        connect(m_spinBpm, QOverload<int>::of(&QSpinBox::valueChanged), this, [applyFieldLive](int v) {
+            applyFieldLive(11, v > 0 ? QString::number(v) : QString());
+        });
+    }
+
     root->addWidget(splitter, 1);
 
     auto* bottomRow = new QHBoxLayout();
