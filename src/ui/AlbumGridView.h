@@ -65,12 +65,19 @@ public:
     static bool squareCovers();
     void setAvailableAlbumTypes(const QStringList& types) { m_customAlbumTypes = types; }
     void setAvailablePlaylists(const QVector<QPair<QString, QString>>& playlists) { m_playlists = playlists; }
+    QVector<Album> selectedAlbums() const;
 
 signals:
     void albumClicked(const honeycomb::Album& album);
     void albumActivated(const honeycomb::Album& album);
     void albumPlayNextRequested(const honeycomb::Album& album);
     void albumQueueRequested(const honeycomb::Album& album);
+    void albumsActivated(const QVector<honeycomb::Album>& albums);
+    void albumsPlayNextRequested(const QVector<honeycomb::Album>& albums);
+    void albumsQueueRequested(const QVector<honeycomb::Album>& albums);
+    void editAlbumsTagsRequested(const QVector<honeycomb::Album>& albums);
+    void albumsAddToPlaylistRequested(const QVector<honeycomb::Album>& albums, const QString& playlistId);
+    void albumsAddToNewPlaylistRequested(const QVector<honeycomb::Album>& albums);
     void findArtistRequested(const QString& artist);
     void albumTypeChangeRequested(const honeycomb::Album& album, const QString& albumType);
     void editAlbumTagsRequested(const honeycomb::Album& album);

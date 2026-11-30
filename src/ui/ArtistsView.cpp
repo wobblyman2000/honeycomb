@@ -1,4 +1,5 @@
 #include "ArtistsView.h"
+#include "TheaterWindow.h"
 #include "db/Database.h"
 
 #include <QFileDialog>
@@ -87,6 +88,10 @@ ArtistsView::ArtistsView(ArtCache* artCache,
 
     auto* banTextLay = new QVBoxLayout();
     banTextLay->setSpacing(4);
+    m_bannerLogo = new QLabel(banner);
+    m_bannerLogo->setVisible(false);
+    m_bannerLogo->setMaximumHeight(54);
+    m_bannerLogo->setStyleSheet("background: transparent; border: none;");
     m_bannerTitle = new QLabel("Select an artist", banner);
     m_bannerTitle->setStyleSheet("font-size: 18px; font-weight: 700; color: #eceff8; background: transparent; border: none;");
     m_bannerMeta = new QLabel("", banner);
@@ -96,10 +101,24 @@ ArtistsView::ArtistsView(ArtCache* artCache,
     m_playAllBtn = new QPushButton("▶ Play All", banner);
     m_shuffleBtn = new QPushButton("🔀 Shuffle", banner);
     m_setPicBtn = new QPushButton("Change Picture...", banner);
+    m_setLogoBtn = new QPushButton("Set Logo...", banner);
+    m_setLogoBtn->setToolTip("Choose a transparent PNG band logo (also shown in Theater Mode)");
+    connect(m_setLogoBtn, &QPushButton::clicked, this, [this]() {
+        if (m_selectedKey.isEmpty() || !m_groups.contains(m_selectedKey)) return;
+        const QString file = QFileDialog::getOpenFileName(
+            this, "Choose Artist / Band Logo", QString(), "Images (*.png *.webp *.jpg *.jpeg)");
+        if (file.isEmpty()) return;
+        const auto& g = m_groups.value(m_selectedKey);
+        if (TheaterWindow::saveArtistLogo(g.name, file)) {
+            selectArtist(m_selectedKey);
+        }
+    });
     banBtns->addWidget(m_playAllBtn);
     banBtns->addWidget(m_shuffleBtn);
     banBtns->addWidget(m_setPicBtn);
+    banBtns->addWidget(m_setLogoBtn);
     banBtns->addStretch(1);
+    banTextLay->addWidget(m_bannerLogo);
     banTextLay->addWidget(m_bannerTitle);
     banTextLay->addWidget(m_bannerMeta);
     banTextLay->addLayout(banBtns);
@@ -363,6 +382,16 @@ void ArtistsView::selectArtist(const QString& artistKey) {
     if (!m_groups.contains(artistKey)) return;
     const auto& g = m_groups.value(artistKey);
 
+    const QPixmap logo = TheaterWindow::findArtistLogo(g.name, g.samplePath);
+    if (!logo.isNull()) {
+        m_bannerLogo->setPixmap(logo.scaled(280, 50, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+        m_bannerLogo->setVisible(true);
+        m_bannerTitle->setVisible(false);
+    } else {
+        m_bannerLogo->clear();
+        m_bannerLogo->setVisible(false);
+        m_bannerTitle->setVisible(true);
+    }
     m_bannerTitle->setText(g.name);
     m_bannerMeta->setText(QString("%1 album%2  •  %3 track%4")
                               .arg(g.albumCount)

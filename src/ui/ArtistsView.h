@@ -49,11 +49,13 @@ private:
     QLineEdit* m_filterEdit = nullptr;
     QListWidget* m_artistList = nullptr;
     QLabel* m_bannerPic = nullptr;
+    QLabel* m_bannerLogo = nullptr;
     QLabel* m_bannerTitle = nullptr;
     QLabel* m_bannerMeta = nullptr;
     QPushButton* m_playAllBtn = nullptr;
     QPushButton* m_shuffleBtn = nullptr;
     QPushButton* m_setPicBtn = nullptr;
+    QPushButton* m_setLogoBtn = nullptr;
     QTreeWidget* m_discogTree = nullptr;
 
     QTimer* m_hydrateTimer = nullptr;

@@ -2050,6 +2050,51 @@ void MainWindow::setupUi() {
             }
         }
     });
+    auto collectTracksForAlbums = [this](const QVector<Album>& albums) -> QVector<Track> {
+        QVector<Track> all;
+        for (const auto& c : m_collections) {
+            if (c.id == m_activeCollectionId) {
+                for (const Album& alb : albums) {
+                    all.append(queryTracksForAlbum(c, alb));
+                }
+                break;
+            }
+        }
+        return all;
+    };
+    connect(m_albumGrid, &AlbumGridView::albumsActivated, this, [this, collectTracksForAlbums](const QVector<Album>& albums) {
+        const auto all = collectTracksForAlbums(albums);
+        if (!all.isEmpty()) playQueue(all, 0);
+    });
+    connect(m_albumGrid, &AlbumGridView::albumsPlayNextRequested, this, [this, collectTracksForAlbums](const QVector<Album>& albums) {
+        const auto all = collectTracksForAlbums(albums);
+        if (!all.isEmpty()) playNextTracks(all);
+    });
+    connect(m_albumGrid, &AlbumGridView::albumsQueueRequested, this, [this, collectTracksForAlbums](const QVector<Album>& albums) {
+        const auto all = collectTracksForAlbums(albums);
+        for (const auto& t : all) enqueueTrack(t);
+    });
+    connect(m_albumGrid, &AlbumGridView::editAlbumsTagsRequested, this, [this, collectTracksForAlbums](const QVector<Album>& albums) {
+        const auto all = collectTracksForAlbums(albums);
+        if (!all.isEmpty()) openTagEditor(all);
+    });
+    connect(m_albumGrid, &AlbumGridView::albumsAddToPlaylistRequested, this, [this, collectTracksForAlbums](const QVector<Album>& albums, const QString& plId) {
+        const auto all = collectTracksForAlbums(albums);
+        QStringList paths;
+        paths.reserve(all.size());
+        for (const auto& t : all) paths.append(t.path);
+        if (!paths.isEmpty()) {
+            m_db.addTracksToPlaylist(plId, paths);
+            loadCollectionsSidebar();
+        }
+    });
+    connect(m_albumGrid, &AlbumGridView::albumsAddToNewPlaylistRequested, this, [this, collectTracksForAlbums](const QVector<Album>& albums) {
+        const auto all = collectTracksForAlbums(albums);
+        QStringList paths;
+        paths.reserve(all.size());
+        for (const auto& t : all) paths.append(t.path);
+        if (!paths.isEmpty()) onNewPlaylist(paths);
+    });
     connect(m_albumGrid, &AlbumGridView::findArtistRequested, this, &MainWindow::findArtist);
     connect(m_albumGrid, &AlbumGridView::albumTypeChangeRequested, this, [this](const Album& alb, const QString& albumType) {
         if (!alb.folderPath.isEmpty()) {

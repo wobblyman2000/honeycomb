@@ -11,6 +11,8 @@
 #include <QPixmap>
 #include <QPushButton>
 #include <QSlider>
+#include <QStringList>
+#include <QTimer>
 #include <QWidget>
 
 namespace honeycomb {
@@ -25,6 +27,10 @@ public:
     void setPlaybackState(AudioEngine::State state);
     void setPositionSeconds(double posSec, double durSec);
 
+    static QString artistLogosDir();
+    static QPixmap findArtistLogo(const QString& artistName, const QString& sampleTrackPath = QString());
+    static bool saveArtistLogo(const QString& artistName, const QString& srcImagePath);
+
 signals:
     void playPauseRequested();
     void nextRequested();
@@ -38,10 +44,15 @@ protected:
 
 private:
     void updateActiveLyric(int64_t posMs);
+    void loadSlideshowForTrack(const Track& track);
+    void advanceSlideshow();
 
     ArtCache* m_artCache = nullptr;
     QPixmap m_blurredBg;
+    QPixmap m_slideshowBg;
 
+    QPushButton* m_slideshowBtn = nullptr;
+    QLabel* m_logoLabel = nullptr;
     QLabel* m_artLabel = nullptr;
     QLabel* m_titleLabel = nullptr;
     QLabel* m_artistLabel = nullptr;
@@ -53,6 +64,10 @@ private:
     QPushButton* m_playPauseBtn = nullptr;
     QSlider* m_seekSlider = nullptr;
     QLabel* m_timeLabel = nullptr;
+
+    QTimer* m_slideshowTimer = nullptr;
+    QStringList m_slideshowPaths;
+    int m_slideshowIdx = 0;
 
     LyricsData m_lyrics;
     int m_activeLyricRow = -1;

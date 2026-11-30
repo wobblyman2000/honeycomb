@@ -1,5 +1,6 @@
 #include "AlbumGridView.h"
 
+#include <QApplication>
 #include <QContextMenuEvent>
 #include <QDesktopServices>
 #include <QFileInfo>
@@ -230,10 +231,13 @@ AlbumGridView::AlbumGridView(ArtCache* artCache, QWidget* parent)
     setUniformItemSizes(true);
     setMouseTracking(true);
     setSpacing(8);
-    setSelectionMode(QAbstractItemView::SingleSelection);
+    setSelectionMode(QAbstractItemView::ExtendedSelection);
     setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
 
     connect(this, &QListView::clicked, this, [this](const QModelIndex& idx) {
+        if (QApplication::keyboardModifiers() & (Qt::ControlModifier | Qt::ShiftModifier)) {
+            return;
+        }
         if (const Album* a = m_model->albumAt(idx.row())) {
             const QRect itemRect = visualRect(idx);
             const QRect cardRect = itemRect.adjusted(4, 4, -4, -4);
@@ -254,6 +258,21 @@ AlbumGridView::AlbumGridView(ArtCache* artCache, QWidget* parent)
             emit albumActivated(*a);
         }
     });
+}
+
+QVector<Album> AlbumGridView::selectedAlbums() const {
+    QVector<Album> out;
+    if (!selectionModel()) return out;
+    QModelIndexList indices = selectionModel()->selectedIndexes();
+    std::sort(indices.begin(), indices.end(), [](const QModelIndex& a, const QModelIndex& b) {
+        return a.row() < b.row();
+    });
+    for (const QModelIndex& idx : indices) {
+        if (const Album* a = m_model->albumAt(idx.row())) {
+            out.append(*a);
+        }
+    }
+    return out;
 }
 
 void AlbumGridView::setAlbums(const QVector<Album>& albums) {
@@ -285,12 +304,20 @@ void AlbumGridView::contextMenuEvent(QContextMenuEvent* event) {
     const Album* a = m_model->albumAt(idx.row());
     if (!a) return;
 
-    QMenu menu(this);
-    QAction* playAct = menu.addAction("Play Album");
-    QAction* playNextAct = menu.addAction("Play Album Next");
-    QAction* queueAct = menu.addAction("Add Album to Queue");
+    QVector<Album> sel = selectedAlbums();
+    const bool idxInSel = selectionModel() && selectionModel()->isSelected(idx);
+    if (!idxInSel || sel.isEmpty()) {
+        sel = {*a};
+    }
+    const bool multi = sel.size() > 1;
+    const QString unit = multi ? QString("%1 Albums").arg(sel.size()) : QStringLiteral("Album");
 
-    QMenu* plMenu = menu.addMenu("Add Album to Playlist");
+    QMenu menu(this);
+    QAction* playAct = menu.addAction("Play " + unit);
+    QAction* playNextAct = menu.addAction("Play " + unit + " Next");
+    QAction* queueAct = menu.addAction("Add " + unit + " to Queue");
+
+    QMenu* plMenu = menu.addMenu("Add " + unit + " to Playlist");
     QVector<QPair<QAction*, QString>> plActions;
     for (const auto& pl : m_playlists) {
         plActions.append({plMenu->addAction(pl.second), pl.first});
@@ -298,7 +325,7 @@ void AlbumGridView::contextMenuEvent(QContextMenuEvent* event) {
     if (!m_playlists.isEmpty()) plMenu->addSeparator();
     QAction* newPlAct = plMenu->addAction("New Playlist...");
 
-    QAction* editTagsAct = menu.addAction("Edit Album Tags...");
+    QAction* editTagsAct = menu.addAction(multi ? QString("Edit Tags (%1 Albums)...").arg(sel.size()) : QStringLiteral("Edit Album Tags..."));
     QMenu* toolsMenu = menu.addMenu("Tools");
     QAction* autoTagAct = toolsMenu->addAction("Auto-Tag & Fetch Art (MusicBrainz)...");
     QAction* autoTagFileAct = toolsMenu->addAction("Auto-Tag from Filename...");
@@ -332,7 +359,7 @@ void AlbumGridView::contextMenuEvent(QContextMenuEvent* event) {
     for (const QString& p : presets) {
         QAction* act = typeMenu->addAction(p);
         act->setCheckable(true);
-        act->setChecked(currentTypes.contains(p, Qt::CaseInsensitive));
+        act->setChecked(!multi && currentTypes.contains(p, Qt::CaseInsensitive));
         typeActions.append({act, p});
     }
     typeMenu->addSeparator();
@@ -340,28 +367,33 @@ void AlbumGridView::contextMenuEvent(QContextMenuEvent* event) {
     QAction* clearTypeAct = typeMenu->addAction("Clear Album Type");
 
     QAction* openFolderAct = nullptr;
-    if (!a->firstTrackPath.isEmpty()) {
+    if (!multi && !a->firstTrackPath.isEmpty()) {
         menu.addSeparator();
         openFolderAct = menu.addAction("Open Folder in File Manager");
     }
 
     QAction* findArtistAct = nullptr;
-    if (!a->albumArtist.isEmpty() && a->albumArtist != "Various Artists") {
+    if (!multi && !a->albumArtist.isEmpty() && a->albumArtist != "Various Artists") {
         if (!openFolderAct) menu.addSeparator();
         findArtistAct = menu.addAction(QString("Find Artist: %1").arg(a->albumArtist));
     }
     QAction* chosen = menu.exec(event->globalPos());
     if (!chosen) return;
     if (chosen == playAct) {
-        emit albumActivated(*a);
+        if (multi) emit albumsActivated(sel);
+        else emit albumActivated(*a);
     } else if (chosen == playNextAct) {
-        emit albumPlayNextRequested(*a);
+        if (multi) emit albumsPlayNextRequested(sel);
+        else emit albumPlayNextRequested(*a);
     } else if (chosen == queueAct) {
-        emit albumQueueRequested(*a);
+        if (multi) emit albumsQueueRequested(sel);
+        else emit albumQueueRequested(*a);
     } else if (chosen == newPlAct) {
-        emit albumAddToNewPlaylistRequested(*a);
+        if (multi) emit albumsAddToNewPlaylistRequested(sel);
+        else emit albumAddToNewPlaylistRequested(*a);
     } else if (chosen == editTagsAct) {
-        emit editAlbumTagsRequested(*a);
+        if (multi) emit editAlbumsTagsRequested(sel);
+        else emit editAlbumTagsRequested(*a);
     } else if (chosen == autoTagAct) {
         emit autoTagAlbumRequested(*a);
     } else if (chosen == autoTagFileAct) {
@@ -384,38 +416,49 @@ void AlbumGridView::contextMenuEvent(QContextMenuEvent* event) {
         bool ok = false;
         const QString text = QInputDialog::getText(
             this, "Custom Album Type(s)",
-            QString("Enter album type(s) for \"%1\" (separate multiple with ';', e.g. Box Set; Soundtrack):").arg(a->album),
-            QLineEdit::Normal, a->albumType, &ok);
+            QString("Enter album type(s) for %1 (separate multiple with ';', e.g. Box Set; Soundtrack):")
+                .arg(multi ? unit : QString("\"%1\"").arg(a->album)),
+            QLineEdit::Normal, multi ? QString() : a->albumType, &ok);
         if (ok) {
-            emit albumTypeChangeRequested(*a, text.trimmed());
+            for (const Album& item : sel) emit albumTypeChangeRequested(item, text.trimmed());
         }
     } else if (chosen == clearTypeAct) {
-        emit albumTypeChangeRequested(*a, QString());
+        for (const Album& item : sel) emit albumTypeChangeRequested(item, QString());
     } else if (findArtistAct && chosen == findArtistAct) {
         emit findArtistRequested(a->albumArtist);
     } else {
         for (const auto& pair : plActions) {
             if (chosen == pair.first) {
-                emit albumAddToPlaylistRequested(*a, pair.second);
+                if (multi) emit albumsAddToPlaylistRequested(sel, pair.second);
+                else emit albumAddToPlaylistRequested(*a, pair.second);
                 return;
             }
         }
         for (const auto& pair : typeActions) {
             if (chosen == pair.first) {
-                QStringList updated = currentTypes;
-                int existingIdx = -1;
-                for (int i = 0; i < updated.size(); ++i) {
-                    if (updated[i].compare(pair.second, Qt::CaseInsensitive) == 0) {
-                        existingIdx = i;
-                        break;
+                if (multi) {
+                    for (const Album& item : sel) {
+                        QStringList parts;
+                        for (const QString& p : item.albumType.split(';', Qt::SkipEmptyParts)) {
+                            const QString clean = p.trimmed();
+                            if (!clean.isEmpty() && !parts.contains(clean, Qt::CaseInsensitive)) parts.append(clean);
+                        }
+                        if (!parts.contains(pair.second, Qt::CaseInsensitive)) parts.append(pair.second);
+                        emit albumTypeChangeRequested(item, parts.join("; "));
                     }
-                }
-                if (existingIdx >= 0) {
-                    updated.removeAt(existingIdx);
                 } else {
-                    updated.append(pair.second);
+                    QStringList updated = currentTypes;
+                    int existingIdx = -1;
+                    for (int i = 0; i < updated.size(); ++i) {
+                        if (updated[i].compare(pair.second, Qt::CaseInsensitive) == 0) {
+                            existingIdx = i;
+                            break;
+                        }
+                    }
+                    if (existingIdx >= 0) updated.removeAt(existingIdx);
+                    else updated.append(pair.second);
+                    emit albumTypeChangeRequested(*a, updated.join("; "));
                 }
-                emit albumTypeChangeRequested(*a, updated.join("; "));
                 break;
             }
         }

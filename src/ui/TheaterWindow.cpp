@@ -1,10 +1,16 @@
 #include "TheaterWindow.h"
 #include "AlbumGridView.h"
 
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
 #include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QRegularExpression>
+#include <QSet>
+#include <QStandardPaths>
 #include <QVBoxLayout>
 
 namespace honeycomb {
@@ -17,9 +23,15 @@ QString formatSec(double secs) {
     return QString("%1:%2").arg(s / 60).arg(s % 60, 2, 10, QChar('0'));
 }
 
+QString sanitizeArtistFileName(const QString& artist) {
+    QString primary = artist.split(';', Qt::SkipEmptyParts).value(0).trimmed().toLower();
+    primary.replace(QRegularExpression("[^a-z0-9]+"), "_");
+    primary.remove(QRegularExpression("^_+|_+$"));
+    return primary.isEmpty() ? QStringLiteral("unknown") : primary;
+}
+
 QPixmap makeBlurredBackdrop(const QPixmap& src) {
     if (src.isNull()) return {};
-    // Fast, smooth downscale + upscale creates a rich atmospheric blur
     const QImage small = src.toImage().scaled(48, 48, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
     return QPixmap::fromImage(small.scaled(640, 640, Qt::IgnoreAspectRatio, Qt::SmoothTransformation));
 }
@@ -46,6 +58,62 @@ QPixmap styleTheaterCover(const QPixmap& src, int size) {
 
 } // namespace
 
+QString TheaterWindow::artistLogosDir() {
+    const QString base = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    const QString dir = base + "/artist_logos";
+    QDir().mkpath(dir);
+    return dir;
+}
+
+QPixmap TheaterWindow::findArtistLogo(const QString& artistName, const QString& sampleTrackPath) {
+    const QStringList exts = {"png", "webp", "jpg", "jpeg"};
+    // 1. Check dedicated Honeycomb artist_logos cache
+    if (!artistName.trimmed().isEmpty()) {
+        const QString safe = sanitizeArtistFileName(artistName);
+        const QString dir = artistLogosDir();
+        for (const QString& ext : exts) {
+            const QString p = dir + "/" + safe + "." + ext;
+            if (QFileInfo::exists(p)) {
+                QPixmap pm(p);
+                if (!pm.isNull()) return pm;
+            }
+        }
+    }
+    // 2. Check album folder and parent artist folder for logo.* / artist_logo.*
+    if (!sampleTrackPath.isEmpty() && !sampleTrackPath.startsWith("cue://")) {
+        QDir albumDir = QFileInfo(sampleTrackPath).absoluteDir();
+        QList<QDir> dirs = {albumDir};
+        QDir parentDir = albumDir;
+        if (parentDir.cdUp()) dirs.append(parentDir);
+
+        const QStringList names = {"logo", "artist_logo", "band_logo", "clearlogo"};
+        for (const QDir& d : dirs) {
+            for (const QString& base : names) {
+                for (const QString& ext : exts) {
+                    const QString p = d.filePath(base + "." + ext);
+                    if (QFileInfo::exists(p)) {
+                        QPixmap pm(p);
+                        if (!pm.isNull()) return pm;
+                    }
+                }
+            }
+        }
+    }
+    return {};
+}
+
+bool TheaterWindow::saveArtistLogo(const QString& artistName, const QString& srcImagePath) {
+    if (artistName.trimmed().isEmpty() || srcImagePath.isEmpty()) return false;
+    QImage img(srcImagePath);
+    if (img.isNull()) return false;
+    const QString safe = sanitizeArtistFileName(artistName);
+    const QString dir = artistLogosDir();
+    for (const char* ext : {"png", "webp", "jpg", "jpeg"}) {
+        QFile::remove(dir + "/" + safe + "." + ext);
+    }
+    return img.save(dir + "/" + safe + ".png", "PNG");
+}
+
 TheaterWindow::TheaterWindow(ArtCache* artCache, QWidget* parent)
     : QWidget(parent, Qt::Window), m_artCache(artCache) {
     setWindowTitle("Honeycomb — Theater Mode");
@@ -59,10 +127,17 @@ TheaterWindow::TheaterWindow(ArtCache* artCache, QWidget* parent)
     auto* topBar = new QHBoxLayout();
     auto* badge = new QLabel("THEATER MODE", this);
     badge->setStyleSheet("font-size: 11px; font-weight: 800; letter-spacing: 2px; color: #f5a623;");
+    m_slideshowBtn = new QPushButton("", this);
+    m_slideshowBtn->setVisible(false);
+    m_slideshowBtn->setToolTip("Click to advance to the next slideshow picture");
+    m_slideshowBtn->setStyleSheet("background: rgba(24,25,32,0.72); border: 1px solid #3c3f52; color: #d6dae6; padding: 5px 12px; font-size: 11px;");
+    connect(m_slideshowBtn, &QPushButton::clicked, this, &TheaterWindow::advanceSlideshow);
+
     auto* exitBtn = new QPushButton("Exit Theater (Esc)", this);
     exitBtn->setStyleSheet("background: rgba(24,25,32,0.75); border: 1px solid #3c3f52; padding: 6px 14px;");
     topBar->addWidget(badge);
     topBar->addStretch();
+    topBar->addWidget(m_slideshowBtn);
     topBar->addWidget(exitBtn);
     root->addLayout(topBar);
 
@@ -72,6 +147,12 @@ TheaterWindow::TheaterWindow(ArtCache* artCache, QWidget* parent)
 
     auto* leftCol = new QVBoxLayout();
     leftCol->addStretch();
+
+    m_logoLabel = new QLabel(this);
+    m_logoLabel->setVisible(false);
+    m_logoLabel->setMaximumSize(380, 72);
+    m_logoLabel->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+
     m_artLabel = new QLabel(this);
     m_artLabel->setFixedSize(400, 400);
     m_artLabel->setAlignment(Qt::AlignCenter);
@@ -92,6 +173,7 @@ TheaterWindow::TheaterWindow(ArtCache* artCache, QWidget* parent)
     m_formatLabel = new QLabel("", this);
     m_formatLabel->setStyleSheet("font-size: 12px; font-weight: 700; color: #f5a623;");
 
+    leftCol->addWidget(m_logoLabel, 0, Qt::AlignLeft);
     leftCol->addWidget(m_artLabel, 0, Qt::AlignLeft);
     leftCol->addSpacing(18);
     leftCol->addWidget(m_titleLabel);
@@ -140,6 +222,10 @@ TheaterWindow::TheaterWindow(ArtCache* artCache, QWidget* parent)
     bottom->addWidget(m_timeLabel);
     root->addLayout(bottom);
 
+    m_slideshowTimer = new QTimer(this);
+    m_slideshowTimer->setInterval(10000); // Rotate every 10 seconds
+    connect(m_slideshowTimer, &QTimer::timeout, this, &TheaterWindow::advanceSlideshow);
+
     connect(exitBtn, &QPushButton::clicked, this, &TheaterWindow::exitRequested);
     connect(m_playPauseBtn, &QPushButton::clicked, this, &TheaterWindow::playPauseRequested);
     connect(prevBtn, &QPushButton::clicked, this, &TheaterWindow::prevRequested);
@@ -153,11 +239,91 @@ TheaterWindow::TheaterWindow(ArtCache* artCache, QWidget* parent)
     });
 }
 
+void TheaterWindow::loadSlideshowForTrack(const Track& track) {
+    m_slideshowPaths.clear();
+    m_slideshowIdx = 0;
+    m_slideshowBg = QPixmap();
+    if (m_slideshowTimer) m_slideshowTimer->stop();
+    if (m_slideshowBtn) m_slideshowBtn->setVisible(false);
+
+    if (track.path.isEmpty() || track.path.startsWith("cue://")) return;
+
+    const QDir albumDir = QFileInfo(track.path).absoluteDir();
+    const QStringList subNames = {"Pictures", "pictures", "Images", "images", "Photos", "photos",
+                                  "Artwork", "artwork", "Backdrops", "backdrops", "Fanart", "fanart"};
+    const QStringList imgFilters = {"*.jpg", "*.jpeg", "*.png", "*.webp"};
+    QSet<QString> seen;
+
+    auto collectDir = [&](const QDir& d) {
+        if (!d.exists()) return;
+        for (const QFileInfo& fi : d.entryInfoList(imgFilters, QDir::Files, QDir::Name)) {
+            const QString bn = fi.baseName().toLower();
+            if (bn == "logo" || bn == "artist_logo" || bn == "band_logo" || bn == "clearlogo") continue;
+            const QString canon = fi.absoluteFilePath();
+            if (!seen.contains(canon)) {
+                seen.insert(canon);
+                m_slideshowPaths.append(canon);
+            }
+        }
+    };
+
+    for (const QString& sub : subNames) {
+        collectDir(QDir(albumDir.filePath(sub)));
+    }
+    QDir parentDir = albumDir;
+    if (parentDir.cdUp()) {
+        for (const QString& sub : subNames) {
+            collectDir(QDir(parentDir.filePath(sub)));
+        }
+    }
+
+    if (!m_slideshowPaths.isEmpty()) {
+        QPixmap first(m_slideshowPaths.first());
+        if (!first.isNull()) m_slideshowBg = first;
+        if (m_slideshowBtn) {
+            m_slideshowBtn->setText(QString("🖼 Slideshow (1/%1)").arg(m_slideshowPaths.size()));
+            m_slideshowBtn->setVisible(true);
+        }
+        if (m_slideshowPaths.size() > 1 && m_slideshowTimer) {
+            m_slideshowTimer->start();
+        }
+    }
+}
+
+void TheaterWindow::advanceSlideshow() {
+    if (m_slideshowPaths.isEmpty()) return;
+    m_slideshowIdx = (m_slideshowIdx + 1) % m_slideshowPaths.size();
+    QPixmap next(m_slideshowPaths[m_slideshowIdx]);
+    if (!next.isNull()) {
+        m_slideshowBg = next;
+    }
+    if (m_slideshowBtn) {
+        m_slideshowBtn->setText(QString("🖼 Slideshow (%1/%2)").arg(m_slideshowIdx + 1).arg(m_slideshowPaths.size()));
+    }
+    update();
+}
+
 void TheaterWindow::setTrack(const Track& track, const LyricsData& lyrics) {
     const QPixmap full = m_artCache->getFullArtwork(track.artHash, 400);
     m_artLabel->setPixmap(styleTheaterCover(full, 400));
     m_blurredBg = track.artHash.isEmpty() ? QPixmap() : makeBlurredBackdrop(full);
     if (m_spectrum) m_spectrum->setTrack(track.path);
+
+    // Load band/artist logo if available
+    const QString logoArtist = !track.albumArtist.trimmed().isEmpty() &&
+                                       track.albumArtist.compare("Various Artists", Qt::CaseInsensitive) != 0
+                                   ? track.albumArtist
+                                   : track.artist;
+    const QPixmap logo = findArtistLogo(logoArtist, track.path);
+    if (!logo.isNull()) {
+        m_logoLabel->setPixmap(logo.scaled(360, 64, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+        m_logoLabel->setVisible(true);
+    } else {
+        m_logoLabel->clear();
+        m_logoLabel->setVisible(false);
+    }
+
+    loadSlideshowForTrack(track);
 
     m_titleLabel->setText(track.title);
     m_artistLabel->setText(track.artist);
@@ -238,7 +404,14 @@ void TheaterWindow::updateActiveLyric(int64_t posMs) {
 void TheaterWindow::paintEvent(QPaintEvent*) {
     QPainter p(this);
     p.fillRect(rect(), QColor("#101116"));
-    if (!m_blurredBg.isNull()) {
+    if (!m_slideshowBg.isNull()) {
+        // Aspect-fill crisp slideshow photo with atmospheric dark scrim
+        const QPixmap scaled = m_slideshowBg.scaled(size(), Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
+        const int x = (width() - scaled.width()) / 2;
+        const int y = (height() - scaled.height()) / 2;
+        p.drawPixmap(x, y, scaled);
+        p.fillRect(rect(), QColor(10, 11, 16, 150));
+    } else if (!m_blurredBg.isNull()) {
         p.drawPixmap(rect(), m_blurredBg);
         p.fillRect(rect(), QColor(12, 13, 18, 188));
     }
