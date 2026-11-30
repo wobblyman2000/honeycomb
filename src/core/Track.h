@@ -17,6 +17,7 @@ struct Track {
     int year = 0;
     int trackNumber = 0;
     int discNumber = 1;
+    QString discSubtitle;
     int64_t durationMs = 0;
     int bitrate = 0;
     int sampleRate = 0;

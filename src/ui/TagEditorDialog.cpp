@@ -159,6 +159,7 @@ bool writeTrackTagsToFile(const Track& t) {
 
     setOrErase("ALBUMARTIST", t.albumArtist);
     setOrErase("DISCNUMBER", t.discNumber > 0 ? QString::number(t.discNumber) : QString());
+    setOrErase("DISCSUBTITLE", t.discSubtitle);
     setOrErase("COMPILATION", t.isCompilation ? QString("1") : QString());
     setOrErase("RELEASETYPE", t.albumType);
     if (t.albumType.trimmed().isEmpty()) {
@@ -350,11 +351,22 @@ TagEditorDialog::TagEditorDialog(const QVector<Track>& tracks,
     addFieldRow("Disc #", m_chkDisc, m_spinDisc, sameDisc);
     connect(m_spinDisc, QOverload<int>::of(&QSpinBox::valueChanged), this, [this]() { m_chkDisc->setChecked(true); });
 
+    // Disc Subtitle
+    const bool sameDiscSub = allSameValue(m_tracks, [](const Track& t) { return t.discSubtitle; });
+    m_editDiscSubtitle = new QLineEdit(sameDiscSub ? first.discSubtitle : QString(), this);
+    m_editDiscSubtitle->setPlaceholderText(sameDiscSub ? "e.g. Scores, Songs 1927-1953 (optional)" : "<keep existing>");
+    addFieldRow("Disc Subtitle", m_chkDiscSubtitle, m_editDiscSubtitle, sameDiscSub);
+    connect(m_editDiscSubtitle, &QLineEdit::textEdited, this, [this]() { m_chkDiscSubtitle->setChecked(true); });
+
     // Album Type
     const bool sameType = allSameValue(m_tracks, [](const Track& t) { return t.albumType; });
     m_comboAlbumType = new QComboBox(this);
     m_comboAlbumType->setEditable(true);
-    QStringList types = {"", "Studio", "Live", "EP", "Single", "Compilation", "Singles Chart", "Soundtrack", "Remix", "Audiobook"};
+    QStringList types = {
+        "", "Studio", "Live", "EP", "Single", "Compilation", "Box Set", "Bootleg",
+        "Soundtrack", "Singles Chart", "Greatest Hits", "Remix", "Mixtape",
+        "DJ-Mix", "Demo", "Broadcast", "Spoken Word", "Audiobook"
+    };
     if (m_db) {
         for (const QString& t : m_db->distinctAlbumTypes()) {
             if (!types.contains(t, Qt::CaseInsensitive)) types.append(t);
@@ -447,6 +459,7 @@ void TagEditorDialog::onSave() {
         if (m_chkYear->isChecked()) t.year = m_spinYear->value();
         if (m_chkTrack->isChecked()) t.trackNumber = m_spinTrack->value();
         if (m_chkDisc->isChecked()) t.discNumber = m_spinDisc->value();
+        if (m_chkDiscSubtitle->isChecked()) t.discSubtitle = m_editDiscSubtitle->text().trimmed();
         if (m_chkAlbumType->isChecked()) t.albumType = m_comboAlbumType->currentText().trimmed();
         if (m_chkCompilation->isChecked()) t.isCompilation = m_editCompilation->isChecked();
 

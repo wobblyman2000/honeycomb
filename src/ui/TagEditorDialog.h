@@ -80,6 +80,9 @@ private:
     QCheckBox* m_chkDisc = nullptr;
     QSpinBox* m_spinDisc = nullptr;
 
+    QCheckBox* m_chkDiscSubtitle = nullptr;
+    QLineEdit* m_editDiscSubtitle = nullptr;
+
     QCheckBox* m_chkAlbumType = nullptr;
     QComboBox* m_comboAlbumType = nullptr;
 

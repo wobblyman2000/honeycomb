@@ -3053,7 +3053,10 @@ void MainWindow::openAlbumDrawer(const Album& album) {
             const int hdrRow = m_drawerTable->rowCount();
             m_drawerTable->insertRow(hdrRow);
             m_drawerRowToTrack.append(-1);
-            auto* hdr = new QTableWidgetItem(QString("Disc %1").arg(qMax(1, t.discNumber)));
+            const QString discLabel = t.discSubtitle.isEmpty()
+                                          ? QString("Disc %1").arg(qMax(1, t.discNumber))
+                                          : QString("Disc %1  —  %2").arg(qMax(1, t.discNumber)).arg(t.discSubtitle);
+            auto* hdr = new QTableWidgetItem(discLabel);
             hdr->setFlags(Qt::ItemIsEnabled);
             hdr->setForeground(QColor("#f5a623"));
             hdr->setBackground(QColor("#1a1c24"));

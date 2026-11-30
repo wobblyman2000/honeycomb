@@ -130,8 +130,17 @@ Track scanFile(const QFileInfo& fi, const QString& artCacheDir, QHash<QString, Q
                 else if (low == "ep") t.albumType = "EP";
                 else if (low == "single") t.albumType = "Single";
                 else if (low == "compilation") t.albumType = "Compilation";
+                else if (low == "box set" || low == "boxset") t.albumType = "Box Set";
+                else if (low == "bootleg") t.albumType = "Bootleg";
                 else if (low == "soundtrack") t.albumType = "Soundtrack";
+                else if (low == "greatest hits") t.albumType = "Greatest Hits";
                 else if (low == "remix") t.albumType = "Remix";
+                else if (low == "mixtape" || low == "mixtape/street") t.albumType = "Mixtape";
+                else if (low == "dj-mix" || low == "dj mix") t.albumType = "DJ-Mix";
+                else if (low == "demo") t.albumType = "Demo";
+                else if (low == "broadcast") t.albumType = "Broadcast";
+                else if (low == "spokenword" || low == "spoken word") t.albumType = "Spoken Word";
+                else if (low == "audiobook") t.albumType = "Audiobook";
                 else t.albumType = raw;
                 break;
             }
@@ -169,6 +178,15 @@ Track scanFile(const QFileInfo& fi, const QString& artCacheDir, QHash<QString, Q
         const int slash = discStr.indexOf('/');
         const int d = (slash > 0 ? discStr.left(slash) : discStr).toInt();
         if (d > 0) t.discNumber = d;
+    }
+    for (const char* subKey : {"DISCSUBTITLE", "SETSUBTITLE", "TSST"}) {
+        if (props.contains(subKey) && !props[subKey].isEmpty()) {
+            const QString val = QString::fromStdWString(props[subKey].front().toWString()).trimmed();
+            if (!val.isEmpty()) {
+                t.discSubtitle = val;
+                break;
+            }
+        }
     }
 
     if (props.contains("MOOD") && !props["MOOD"].isEmpty()) {
