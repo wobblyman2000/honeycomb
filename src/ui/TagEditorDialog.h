@@ -21,6 +21,7 @@ bool writeEmbeddedCoverArt(const QString& path,
                            const QByteArray& artBytes,
                            const QString& mimeType);
 bool writeTrackTagsToFile(const Track& t);
+QString readDiscSubtitleFromFile(const QString& path);
 
 class TagEditorDialog : public QDialog {
     Q_OBJECT

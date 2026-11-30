@@ -120,28 +120,45 @@ Track scanFile(const QFileInfo& fi, const QString& artCacheDir, QHash<QString, Q
         t.isCompilation = true;
     }
 
+    auto normalizeAlbumType = [](const QString& raw) -> QString {
+        const QString low = raw.trimmed().toLower();
+        if (low == "album" || low == "studio") return "Studio";
+        if (low == "live" || low == "live album") return "Live";
+        if (low == "ep") return "EP";
+        if (low == "single") return "Single";
+        if (low == "compilation") return "Compilation";
+        if (low == "box set" || low == "boxset") return "Box Set";
+        if (low == "bootleg") return "Bootleg";
+        if (low == "soundtrack") return "Soundtrack";
+        if (low == "greatest hits") return "Greatest Hits";
+        if (low == "remix") return "Remix";
+        if (low == "mixtape" || low == "mixtape/street") return "Mixtape";
+        if (low == "dj-mix" || low == "dj mix") return "DJ-Mix";
+        if (low == "demo") return "Demo";
+        if (low == "broadcast") return "Broadcast";
+        if (low == "spokenword" || low == "spoken word") return "Spoken Word";
+        if (low == "audiobook") return "Audiobook";
+        return raw.trimmed();
+    };
+
     for (const char* key : {"RELEASETYPE", "ALBUMTYPE", "MUSICBRAINZ_ALBUMTYPE"}) {
         if (props.contains(key) && !props[key].isEmpty()) {
-            const QString raw = QString::fromStdWString(props[key].front().toWString()).trimmed();
-            if (!raw.isEmpty()) {
-                const QString low = raw.toLower();
-                if (low == "album" || low == "studio") t.albumType = "Studio";
-                else if (low == "live" || low == "live album") t.albumType = "Live";
-                else if (low == "ep") t.albumType = "EP";
-                else if (low == "single") t.albumType = "Single";
-                else if (low == "compilation") t.albumType = "Compilation";
-                else if (low == "box set" || low == "boxset") t.albumType = "Box Set";
-                else if (low == "bootleg") t.albumType = "Bootleg";
-                else if (low == "soundtrack") t.albumType = "Soundtrack";
-                else if (low == "greatest hits") t.albumType = "Greatest Hits";
-                else if (low == "remix") t.albumType = "Remix";
-                else if (low == "mixtape" || low == "mixtape/street") t.albumType = "Mixtape";
-                else if (low == "dj-mix" || low == "dj mix") t.albumType = "DJ-Mix";
-                else if (low == "demo") t.albumType = "Demo";
-                else if (low == "broadcast") t.albumType = "Broadcast";
-                else if (low == "spokenword" || low == "spoken word") t.albumType = "Spoken Word";
-                else if (low == "audiobook") t.albumType = "Audiobook";
-                else t.albumType = raw;
+            QStringList types;
+            QSet<QString> seenTypes;
+            for (const TagLib::String& v : props[key]) {
+                QString raw = QString::fromStdWString(v.toWString());
+                raw.replace("\\\\", ";");
+                for (const QString& part : raw.split(';', Qt::SkipEmptyParts)) {
+                    const QString norm = normalizeAlbumType(part);
+                    const QString low = norm.toLower();
+                    if (!norm.isEmpty() && !seenTypes.contains(low)) {
+                        seenTypes.insert(low);
+                        types.append(norm);
+                    }
+                }
+            }
+            if (!types.isEmpty()) {
+                t.albumType = types.join("; ");
                 break;
             }
         }
@@ -179,7 +196,7 @@ Track scanFile(const QFileInfo& fi, const QString& artCacheDir, QHash<QString, Q
         const int d = (slash > 0 ? discStr.left(slash) : discStr).toInt();
         if (d > 0) t.discNumber = d;
     }
-    for (const char* subKey : {"DISCSUBTITLE", "SETSUBTITLE", "TSST"}) {
+    for (const char* subKey : {"DISCSUBTITLE", "SETSUBTITLE", "TSST", "SUBTITLE", "TIT3"}) {
         if (props.contains(subKey) && !props[subKey].isEmpty()) {
             const QString val = QString::fromStdWString(props[subKey].front().toWString()).trimmed();
             if (!val.isEmpty()) {

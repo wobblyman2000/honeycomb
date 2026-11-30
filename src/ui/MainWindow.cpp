@@ -3045,6 +3045,28 @@ void MainWindow::openAlbumDrawer(const Album& album) {
     m_drawerRowToTrack.clear();
     m_drawerTable2->setVisible(false);
 
+    QHash<int, QString> discSubtitles;
+    if (multiDisc) {
+        for (const Track& t : m_drawerTracks) {
+            const int d = qMax(1, t.discNumber);
+            if (!t.discSubtitle.trimmed().isEmpty() && !discSubtitles.contains(d)) {
+                discSubtitles.insert(d, t.discSubtitle.trimmed());
+            }
+        }
+        // Live fallback for tracks scanned before disc_subtitle support or tagged with SUBTITLE/TIT3
+        for (const Track& t : m_drawerTracks) {
+            const int d = qMax(1, t.discNumber);
+            if (!discSubtitles.contains(d)) {
+                const QString liveSub = readDiscSubtitleFromFile(t.path);
+                if (!liveSub.isEmpty()) {
+                    discSubtitles.insert(d, liveSub);
+                } else {
+                    discSubtitles.insert(d, QString()); // mark checked so we only probe once per disc
+                }
+            }
+        }
+    }
+
     int lastDisc = -1;
     for (int i = 0; i < m_drawerTracks.size(); ++i) {
         const Track& t = m_drawerTracks[i];
@@ -3053,9 +3075,11 @@ void MainWindow::openAlbumDrawer(const Album& album) {
             const int hdrRow = m_drawerTable->rowCount();
             m_drawerTable->insertRow(hdrRow);
             m_drawerRowToTrack.append(-1);
-            const QString discLabel = t.discSubtitle.isEmpty()
-                                          ? QString("Disc %1").arg(qMax(1, t.discNumber))
-                                          : QString("Disc %1  —  %2").arg(qMax(1, t.discNumber)).arg(t.discSubtitle);
+            const int d = qMax(1, t.discNumber);
+            const QString sub = discSubtitles.value(d);
+            const QString discLabel = sub.isEmpty()
+                                          ? QString("Disc %1").arg(d)
+                                          : QString("Disc %1  —  %2").arg(d).arg(sub);
             auto* hdr = new QTableWidgetItem(discLabel);
             hdr->setFlags(Qt::ItemIsEnabled);
             hdr->setForeground(QColor("#f5a623"));

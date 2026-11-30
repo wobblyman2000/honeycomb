@@ -321,15 +321,22 @@ void AlbumGridView::contextMenuEvent(QContextMenuEvent* event) {
             presets.append(custom);
         }
     }
+    QStringList currentTypes;
+    for (const QString& part : a->albumType.split(';', Qt::SkipEmptyParts)) {
+        const QString clean = part.trimmed();
+        if (!clean.isEmpty() && !currentTypes.contains(clean, Qt::CaseInsensitive)) {
+            currentTypes.append(clean);
+        }
+    }
     QVector<QPair<QAction*, QString>> typeActions;
     for (const QString& p : presets) {
         QAction* act = typeMenu->addAction(p);
         act->setCheckable(true);
-        act->setChecked(a->albumType.compare(p, Qt::CaseInsensitive) == 0);
+        act->setChecked(currentTypes.contains(p, Qt::CaseInsensitive));
         typeActions.append({act, p});
     }
     typeMenu->addSeparator();
-    QAction* customTypeAct = typeMenu->addAction("Custom...");
+    QAction* customTypeAct = typeMenu->addAction("Custom (semicolon-separated)...");
     QAction* clearTypeAct = typeMenu->addAction("Clear Album Type");
 
     QAction* openFolderAct = nullptr;
@@ -376,8 +383,8 @@ void AlbumGridView::contextMenuEvent(QContextMenuEvent* event) {
     } else if (chosen == customTypeAct) {
         bool ok = false;
         const QString text = QInputDialog::getText(
-            this, "Custom Album Type",
-            QString("Enter album type / tag for \"%1\":").arg(a->album),
+            this, "Custom Album Type(s)",
+            QString("Enter album type(s) for \"%1\" (separate multiple with ';', e.g. Box Set; Soundtrack):").arg(a->album),
             QLineEdit::Normal, a->albumType, &ok);
         if (ok) {
             emit albumTypeChangeRequested(*a, text.trimmed());
@@ -395,7 +402,20 @@ void AlbumGridView::contextMenuEvent(QContextMenuEvent* event) {
         }
         for (const auto& pair : typeActions) {
             if (chosen == pair.first) {
-                emit albumTypeChangeRequested(*a, pair.second);
+                QStringList updated = currentTypes;
+                int existingIdx = -1;
+                for (int i = 0; i < updated.size(); ++i) {
+                    if (updated[i].compare(pair.second, Qt::CaseInsensitive) == 0) {
+                        existingIdx = i;
+                        break;
+                    }
+                }
+                if (existingIdx >= 0) {
+                    updated.removeAt(existingIdx);
+                } else {
+                    updated.append(pair.second);
+                }
+                emit albumTypeChangeRequested(*a, updated.join("; "));
                 break;
             }
         }

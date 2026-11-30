@@ -161,13 +161,8 @@ bool writeTrackTagsToFile(const Track& t) {
     setOrErase("DISCNUMBER", t.discNumber > 0 ? QString::number(t.discNumber) : QString());
     setOrErase("DISCSUBTITLE", t.discSubtitle);
     setOrErase("COMPILATION", t.isCompilation ? QString("1") : QString());
-    setOrErase("RELEASETYPE", t.albumType);
-    if (t.albumType.trimmed().isEmpty()) {
-        props.erase("ALBUMTYPE");
-        props.erase("MUSICBRAINZ_ALBUMTYPE");
-    }
 
-    // MusicBee-style multi-value Artist & Genre support: split on ';' and write true multi-value frames
+    // MusicBee-style multi-value Artist, Genre & Album Type support: split on ';' and write true multi-value frames
     auto setMultiValue = [&](const char* key, const QString& raw) {
         TagLib::StringList list;
         for (const QString& part : raw.split(';', Qt::SkipEmptyParts)) {
@@ -179,9 +174,28 @@ bool writeTrackTagsToFile(const Track& t) {
     };
     setMultiValue("ARTIST", t.artist);
     setMultiValue("GENRE", t.genre);
+    setMultiValue("RELEASETYPE", t.albumType);
+    if (t.albumType.trimmed().isEmpty()) {
+        props.erase("ALBUMTYPE");
+        props.erase("MUSICBRAINZ_ALBUMTYPE");
+    }
 
     ref.file()->setProperties(props);
     return ref.save();
+}
+
+QString readDiscSubtitleFromFile(const QString& path) {
+    if (path.isEmpty() || path.startsWith("cue://")) return {};
+    TagLib::FileRef ref(QFile::encodeName(path).constData(), false);
+    if (ref.isNull() || !ref.file()) return {};
+    const TagLib::PropertyMap props = ref.file()->properties();
+    for (const char* key : {"DISCSUBTITLE", "SETSUBTITLE", "TSST", "SUBTITLE", "TIT3"}) {
+        if (props.contains(key) && !props[key].isEmpty()) {
+            const QString val = QString::fromStdWString(props[key].front().toWString()).trimmed();
+            if (!val.isEmpty()) return val;
+        }
+    }
+    return {};
 }
 
 namespace {

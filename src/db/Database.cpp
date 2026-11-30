@@ -30,8 +30,14 @@ QString colText(sqlite3_stmt* stmt, int col) {
 }
 
 QString albumTypeRankExpr(const QString& typeCol, const QString& compCol) {
+    const QString primary = QString(
+        "TRIM(CASE WHEN INSTR(COALESCE(NULLIF(%1, ''), CASE WHEN %2 = 1 THEN 'compilation' ELSE 'studio' END), ';') > 0 "
+        "THEN SUBSTR(COALESCE(NULLIF(%1, ''), CASE WHEN %2 = 1 THEN 'compilation' ELSE 'studio' END), 1, "
+        "            INSTR(COALESCE(NULLIF(%1, ''), CASE WHEN %2 = 1 THEN 'compilation' ELSE 'studio' END), ';') - 1) "
+        "ELSE COALESCE(NULLIF(%1, ''), CASE WHEN %2 = 1 THEN 'compilation' ELSE 'studio' END) END)"
+    ).arg(typeCol, compCol);
     return QString(
-        "CASE LOWER(COALESCE(NULLIF(%1, ''), CASE WHEN %2 = 1 THEN 'compilation' ELSE 'studio' END)) "
+        "CASE LOWER(%1) "
         "WHEN 'studio' THEN 1 "
         "WHEN 'album' THEN 1 "
         "WHEN 'live' THEN 2 "
@@ -52,7 +58,7 @@ QString albumTypeRankExpr(const QString& typeCol, const QString& compCol) {
         "WHEN 'spoken word' THEN 16 "
         "WHEN 'audiobook' THEN 17 "
         "ELSE 18 END"
-    ).arg(typeCol, compCol);
+    ).arg(primary);
 }
 
 bool g_ignoreLeadingArticles = true;
@@ -779,14 +785,25 @@ bool Database::setAlbumType(const QString& album,
 QStringList Database::distinctAlbumTypes() const {
     QMutexLocker lock(&m_mutex);
     QStringList out;
+    QSet<QString> seenLower;
     sqlite3_stmt* stmt = nullptr;
-    if (sqlite3_prepare_v2(m_db, "SELECT DISTINCT album_type FROM tracks WHERE album_type != '' ORDER BY LOWER(album_type)", -1, &stmt, nullptr) == SQLITE_OK) {
+    if (sqlite3_prepare_v2(m_db, "SELECT DISTINCT album_type FROM tracks WHERE album_type != ''", -1, &stmt, nullptr) == SQLITE_OK) {
         while (sqlite3_step(stmt) == SQLITE_ROW) {
-            const QString t = colText(stmt, 0);
-            if (!t.isEmpty()) out.append(t);
+            const QString raw = colText(stmt, 0);
+            for (const QString& part : raw.split(';', Qt::SkipEmptyParts)) {
+                const QString clean = part.trimmed();
+                const QString low = clean.toLower();
+                if (!clean.isEmpty() && !seenLower.contains(low)) {
+                    seenLower.insert(low);
+                    out.append(clean);
+                }
+            }
         }
         sqlite3_finalize(stmt);
     }
+    std::sort(out.begin(), out.end(), [](const QString& a, const QString& b) {
+        return a.compare(b, Qt::CaseInsensitive) < 0;
+    });
     return out;
 }
 
@@ -840,10 +857,12 @@ QStringList Database::distinctValuesForField(FilterField field) const {
         return out;
     }
 
-    if (field == FilterField::Genre || field == FilterField::Artist) {
+    if (field == FilterField::Genre || field == FilterField::Artist || field == FilterField::AlbumType) {
         const char* colSql = (field == FilterField::Genre)
                                  ? "SELECT DISTINCT genre FROM tracks WHERE is_inbox = 0 AND genre != ''"
-                                 : "SELECT DISTINCT artist FROM tracks WHERE is_inbox = 0 AND artist != ''";
+                                 : (field == FilterField::Artist)
+                                       ? "SELECT DISTINCT artist FROM tracks WHERE is_inbox = 0 AND artist != ''"
+                                       : "SELECT DISTINCT album_type FROM tracks WHERE is_inbox = 0 AND album_type != ''";
         QSet<QString> seenLower;
         sqlite3_stmt* stmt = nullptr;
         if (sqlite3_prepare_v2(m_db, colSql, -1, &stmt, nullptr) == SQLITE_OK) {

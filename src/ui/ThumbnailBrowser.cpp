@@ -300,7 +300,13 @@ QStringList ThumbnailBrowser::valuesForTrack(const Track& t, const QString& cate
         return {t.year > 0 ? QString::number(t.year) : "Unknown Year"};
     }
     if (categoryKey == "albumType") {
-        return {t.albumType.isEmpty() ? "Studio" : t.albumType};
+        if (t.albumType.trimmed().isEmpty()) return {"Studio"};
+        QStringList out;
+        for (const QString& p : t.albumType.split(';', Qt::SkipEmptyParts)) {
+            const QString clean = p.trimmed();
+            if (!clean.isEmpty()) out.append(clean);
+        }
+        return out.isEmpty() ? QStringList{"Studio"} : out;
     }
     if (categoryKey == "format") {
         return {t.format.isEmpty() ? "Unknown" : t.format.toUpper()};

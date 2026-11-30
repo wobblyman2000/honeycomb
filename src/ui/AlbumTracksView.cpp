@@ -1,4 +1,5 @@
 #include "AlbumTracksView.h"
+#include "TagEditorDialog.h"
 
 #include <QDesktopServices>
 #include <QFileInfo>
@@ -231,6 +232,22 @@ void AlbumTracksView::showTracksForAlbum(int albumRow) {
     m_trackTable->setRowCount(0);
     m_rowToTrackIndex.clear();
 
+    QHash<int, QString> discSubtitles;
+    if (multiDisc) {
+        for (const Track& t : m_currentAlbumTracks) {
+            const int d = qMax(1, t.discNumber);
+            if (!t.discSubtitle.trimmed().isEmpty() && !discSubtitles.contains(d)) {
+                discSubtitles.insert(d, t.discSubtitle.trimmed());
+            }
+        }
+        for (const Track& t : m_currentAlbumTracks) {
+            const int d = qMax(1, t.discNumber);
+            if (!discSubtitles.contains(d)) {
+                discSubtitles.insert(d, readDiscSubtitleFromFile(t.path));
+            }
+        }
+    }
+
     int lastDisc = -1;
     for (int i = 0; i < m_currentAlbumTracks.size(); ++i) {
         const Track& t = m_currentAlbumTracks[i];
@@ -240,9 +257,11 @@ void AlbumTracksView::showTracksForAlbum(int albumRow) {
             m_trackTable->insertRow(headerRow);
             m_rowToTrackIndex.append(-1);
 
-            const QString discLabel = t.discSubtitle.isEmpty()
-                                          ? QString("Disc %1").arg(qMax(1, t.discNumber))
-                                          : QString("Disc %1  —  %2").arg(qMax(1, t.discNumber)).arg(t.discSubtitle);
+            const int d = qMax(1, t.discNumber);
+            const QString sub = discSubtitles.value(d);
+            const QString discLabel = sub.isEmpty()
+                                          ? QString("Disc %1").arg(d)
+                                          : QString("Disc %1  —  %2").arg(d).arg(sub);
             auto* hdr = new QTableWidgetItem(discLabel);
             hdr->setFlags(Qt::ItemIsEnabled);
             hdr->setForeground(QColor("#f5a623"));

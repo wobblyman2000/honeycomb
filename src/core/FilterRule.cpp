@@ -104,10 +104,10 @@ QString compileCondition(const RuleCondition& c, QVariantList& bindValues) {
         }
     }
 
-    // Multi-value semicolon-separated Genre & Artist matching (MusicBee style: "Rock; Classic Rock", "Artist A; Artist B")
-    if ((c.field == FilterField::Genre || c.field == FilterField::Artist) &&
+    // Multi-value semicolon-separated Genre, Artist & AlbumType matching (MusicBee style: "Rock; Classic Rock", "Box Set; Soundtrack")
+    if ((c.field == FilterField::Genre || c.field == FilterField::Artist || c.field == FilterField::AlbumType) &&
         (c.op == FilterOp::Is || c.op == FilterOp::IsNot || c.op == FilterOp::IsAnyOf || c.op == FilterOp::IsNotAnyOf)) {
-        const QString colName = (c.field == FilterField::Genre) ? QStringLiteral("genre") : QStringLiteral("artist");
+        const QString colName = columnForField(c.field);
         const QString normExpr = QString("(';' || REPLACE(REPLACE(LOWER(%1), ' ;', ';'), '; ', ';') || ';')").arg(colName);
         auto makeSingleTokenMatch = [&](const QString& val) {
             bindValues.append(QString("%;%1;%").arg(escapeLike(val.trimmed().toLower())));
