@@ -12,6 +12,7 @@ class QComboBox;
 class QLabel;
 class QLineEdit;
 class QSpinBox;
+class QTableWidget;
 
 namespace honeycomb {
 
@@ -38,10 +39,17 @@ public:
 private slots:
     void onChooseCover();
     void onRemoveCover();
+    void onApplyBatchToTable();
+    void onAutoNumberTracks();
+    void onTitleCaseTitles();
+    void onGuessFromFilename();
     void onSave();
 
 private:
     enum class ArtAction { Keep, Replace, Remove };
+
+    void populateTrackTable();
+    void syncTableToTracks();
 
     QVector<Track> m_tracks;
     Database* m_db = nullptr;
@@ -87,8 +95,16 @@ private:
     QCheckBox* m_chkAlbumType = nullptr;
     QComboBox* m_comboAlbumType = nullptr;
 
+    QCheckBox* m_chkMood = nullptr;
+    QLineEdit* m_editMood = nullptr;
+
+    QCheckBox* m_chkBpm = nullptr;
+    QSpinBox* m_spinBpm = nullptr;
+
     QCheckBox* m_chkCompilation = nullptr;
     QCheckBox* m_editCompilation = nullptr;
+
+    QTableWidget* m_trackTable = nullptr;
 };
 
 } // namespace honeycomb

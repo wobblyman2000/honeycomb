@@ -11,13 +11,17 @@
 #include <QFormLayout>
 #include <QGridLayout>
 #include <QHBoxLayout>
+#include <QHeaderView>
 #include <QImage>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QPixmap>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QSpinBox>
+#include <QSplitter>
+#include <QTableWidget>
 #include <QVBoxLayout>
 
 #include <taglib/attachedpictureframe.h>
@@ -159,6 +163,8 @@ bool writeTrackTagsToFile(const Track& t) {
 
     setOrErase("DISCNUMBER", t.discNumber > 0 ? QString::number(t.discNumber) : QString());
     setOrErase("DISCSUBTITLE", t.discSubtitle);
+    setOrErase("MOOD", t.mood);
+    setOrErase("BPM", t.bpm > 0 ? QString::number(t.bpm) : QString());
     setOrErase("COMPILATION", t.isCompilation ? QString("1") : QString());
 
     // MusicBee-style multi-value Artist, Album Artist, Genre & Album Type support: split on ';' and write true multi-value frames
@@ -224,30 +230,45 @@ TagEditorDialog::TagEditorDialog(const QVector<Track>& tracks,
       m_artCacheDir(artCacheDir),
       m_batch(tracks.size() > 1) {
 
-    setWindowTitle(m_batch ? QString("Edit Tags (%1 tracks)").arg(m_tracks.size()) : "Edit Track Tags");
-    setMinimumWidth(620);
+    // Hydrate any missing disc subtitles live from file tags so they're visible in the editor
+    for (Track& t : m_tracks) {
+        if (t.discSubtitle.trimmed().isEmpty()) {
+            t.discSubtitle = readDiscSubtitleFromFile(t.path);
+        }
+    }
+
+    setWindowTitle(m_batch ? QString("Tag Editor — %1 Tracks").arg(m_tracks.size()) : "Tag Editor");
+    resize(m_batch ? 1140 : 720, m_batch ? 740 : 600);
+    setMinimumSize(640, 520);
 
     auto* root = new QVBoxLayout(this);
-    root->setSpacing(12);
+    root->setSpacing(10);
 
-    // Header (file path or batch summary)
     auto* headerLbl = new QLabel(this);
     headerLbl->setStyleSheet("color: #9ba1b4; font-size: 11px;");
     headerLbl->setWordWrap(true);
     if (m_batch) {
-        headerLbl->setText(QString("Batch editing %1 tracks. Only checked fields will be updated.").arg(m_tracks.size()));
+        headerLbl->setText(
+            QString("Editing %1 tracks. Edit individual tracks directly in the table below, "
+                    "or edit album-wide fields above and click \"Apply Checked to All Tracks ↓\".")
+                .arg(m_tracks.size()));
     } else if (!m_tracks.isEmpty()) {
         headerLbl->setText(m_tracks.first().path);
     }
     root->addWidget(headerLbl);
 
-    auto* bodyRow = new QHBoxLayout();
+    auto* splitter = new QSplitter(Qt::Vertical, this);
+
+    // ── Top Pane: Cover Art + Album / Batch Tag Form ──
+    auto* topPane = new QWidget(splitter);
+    auto* bodyRow = new QHBoxLayout(topPane);
+    bodyRow->setContentsMargins(0, 0, 0, 0);
     bodyRow->setSpacing(16);
 
     // Left: Cover Art
     auto* artCol = new QVBoxLayout();
     artCol->setAlignment(Qt::AlignTop | Qt::AlignHCenter);
-    m_artPreview = new QLabel(this);
+    m_artPreview = new QLabel(topPane);
     m_artPreview->setFixedSize(160, 160);
     m_artPreview->setAlignment(Qt::AlignCenter);
     m_artPreview->setStyleSheet("background: #16171d; border: 1px solid #2e3240; border-radius: 6px;");
@@ -265,12 +286,12 @@ TagEditorDialog::TagEditorDialog(const QVector<Track>& tracks,
         m_artPreview->setText(m_batch ? "Mixed / No Art" : "No Cover Art");
     }
 
-    m_artStatusLabel = new QLabel(this);
+    m_artStatusLabel = new QLabel(m_batch ? "Cover: unchanged" : "Embedded / Cached Art", topPane);
     m_artStatusLabel->setStyleSheet("color: #8c92a4; font-size: 11px;");
     m_artStatusLabel->setAlignment(Qt::AlignCenter);
 
-    auto* chooseArtBtn = new QPushButton("Change Cover...", this);
-    auto* removeArtBtn = new QPushButton("Remove Cover", this);
+    auto* chooseArtBtn = new QPushButton("Change Cover...", topPane);
+    auto* removeArtBtn = new QPushButton("Remove Cover", topPane);
     connect(chooseArtBtn, &QPushButton::clicked, this, &TagEditorDialog::onChooseCover);
     connect(removeArtBtn, &QPushButton::clicked, this, &TagEditorDialog::onRemoveCover);
 
@@ -281,68 +302,69 @@ TagEditorDialog::TagEditorDialog(const QVector<Track>& tracks,
     artCol->addStretch();
     bodyRow->addLayout(artCol);
 
-    // Right: Tag Fields Grid
+    // Right: Compact 2-column Tag Fields Grid
     auto* grid = new QGridLayout();
-    grid->setHorizontalSpacing(8);
-    grid->setVerticalSpacing(8);
+    grid->setHorizontalSpacing(10);
+    grid->setVerticalSpacing(6);
 
-    int row = 0;
-    auto addFieldRow = [&](const QString& label, QCheckBox*& chk, QWidget* editor, bool sameVal) {
-        chk = new QCheckBox(label, this);
-        if (m_batch) {
-            chk->setChecked(sameVal);
-        } else {
+    int rowIdx = 0;
+    auto addFieldRow = [&](const QString& label, QCheckBox*& chk, QWidget* editor, bool checkedByDefault) {
+        chk = new QCheckBox(label, topPane);
+        chk->setChecked(checkedByDefault);
+        if (!m_batch) {
             chk->setChecked(true);
             chk->setEnabled(false);
         }
-        grid->addWidget(chk, row, 0);
-        grid->addWidget(editor, row, 1);
-        ++row;
+        const int r = rowIdx / 2;
+        const int colBase = (rowIdx % 2) * 2;
+        grid->addWidget(chk, r, colBase);
+        grid->addWidget(editor, r, colBase + 1);
+        ++rowIdx;
     };
 
     const Track first = m_tracks.isEmpty() ? Track{} : m_tracks.first();
 
     // Title
     const bool sameTitle = allSameValue(m_tracks, [](const Track& t) { return t.title; });
-    m_editTitle = new QLineEdit(sameTitle ? first.title : QString(), this);
-    if (!sameTitle) m_editTitle->setPlaceholderText("<keep mixed>");
+    m_editTitle = new QLineEdit(sameTitle ? first.title : QString(), topPane);
+    if (!sameTitle) m_editTitle->setPlaceholderText("<keep per-track>");
     addFieldRow("Title", m_chkTitle, m_editTitle, sameTitle && !m_batch);
     connect(m_editTitle, &QLineEdit::textEdited, this, [this]() { m_chkTitle->setChecked(true); });
 
     // Artist
     const bool sameArtist = allSameValue(m_tracks, [](const Track& t) { return t.artist; });
-    m_editArtist = new QLineEdit(sameArtist ? first.artist : QString(), this);
-    if (!sameArtist) m_editArtist->setPlaceholderText("<keep mixed>");
+    m_editArtist = new QLineEdit(sameArtist ? first.artist : QString(), topPane);
+    if (!sameArtist) m_editArtist->setPlaceholderText("<keep per-track>");
     addFieldRow("Artist", m_chkArtist, m_editArtist, sameArtist);
     connect(m_editArtist, &QLineEdit::textEdited, this, [this]() { m_chkArtist->setChecked(true); });
 
     // Album Artist
     const bool sameAlbArtist = allSameValue(m_tracks, [](const Track& t) { return t.albumArtist; });
-    m_editAlbumArtist = new QLineEdit(sameAlbArtist ? first.albumArtist : QString(), this);
-    if (!sameAlbArtist) m_editAlbumArtist->setPlaceholderText("<keep mixed>");
+    m_editAlbumArtist = new QLineEdit(sameAlbArtist ? first.albumArtist : QString(), topPane);
+    if (!sameAlbArtist) m_editAlbumArtist->setPlaceholderText("<keep per-track>");
     addFieldRow("Album Artist", m_chkAlbumArtist, m_editAlbumArtist, sameAlbArtist);
     connect(m_editAlbumArtist, &QLineEdit::textEdited, this, [this]() { m_chkAlbumArtist->setChecked(true); });
 
     // Album
     const bool sameAlbum = allSameValue(m_tracks, [](const Track& t) { return t.album; });
-    m_editAlbum = new QLineEdit(sameAlbum ? first.album : QString(), this);
-    if (!sameAlbum) m_editAlbum->setPlaceholderText("<keep mixed>");
+    m_editAlbum = new QLineEdit(sameAlbum ? first.album : QString(), topPane);
+    if (!sameAlbum) m_editAlbum->setPlaceholderText("<keep per-track>");
     addFieldRow("Album", m_chkAlbum, m_editAlbum, sameAlbum);
     connect(m_editAlbum, &QLineEdit::textEdited, this, [this]() { m_chkAlbum->setChecked(true); });
 
     // Genre
     const bool sameGenre = allSameValue(m_tracks, [](const Track& t) { return t.genre; });
-    m_editGenre = new QLineEdit(sameGenre ? first.genre : QString(), this);
+    m_editGenre = new QLineEdit(sameGenre ? first.genre : QString(), topPane);
     m_editGenre->setPlaceholderText("e.g. Rock; Classic Rock; 80s (separate with ;)");
     m_editGenre->setToolTip("Separate multiple genres with semicolons (;) — saved as true multi-value GENRE tags");
-    if (!sameGenre) m_editGenre->setPlaceholderText("<keep mixed>");
+    if (!sameGenre) m_editGenre->setPlaceholderText("<keep per-track>");
     addFieldRow("Genre", m_chkGenre, m_editGenre, sameGenre);
     connect(m_editGenre, &QLineEdit::textEdited, this, [this]() { m_chkGenre->setChecked(true); });
 
     // Year
     const bool sameYear = allSameValue(m_tracks, [](const Track& t) { return t.year; });
-    m_spinYear = new QSpinBox(this);
-    m_spinYear->setRange(0, 2999);
+    m_spinYear = new QSpinBox(topPane);
+    m_spinYear->setRange(0, 2100);
     m_spinYear->setSpecialValueText("Unset");
     m_spinYear->setValue(sameYear ? first.year : 0);
     addFieldRow("Year", m_chkYear, m_spinYear, sameYear);
@@ -350,7 +372,7 @@ TagEditorDialog::TagEditorDialog(const QVector<Track>& tracks,
 
     // Track #
     const bool sameTrack = allSameValue(m_tracks, [](const Track& t) { return t.trackNumber; });
-    m_spinTrack = new QSpinBox(this);
+    m_spinTrack = new QSpinBox(topPane);
     m_spinTrack->setRange(0, 999);
     m_spinTrack->setSpecialValueText("Unset");
     m_spinTrack->setValue(sameTrack ? first.trackNumber : 0);
@@ -359,7 +381,7 @@ TagEditorDialog::TagEditorDialog(const QVector<Track>& tracks,
 
     // Disc #
     const bool sameDisc = allSameValue(m_tracks, [](const Track& t) { return t.discNumber; });
-    m_spinDisc = new QSpinBox(this);
+    m_spinDisc = new QSpinBox(topPane);
     m_spinDisc->setRange(1, 99);
     m_spinDisc->setValue(sameDisc ? qMax(1, first.discNumber) : 1);
     addFieldRow("Disc #", m_chkDisc, m_spinDisc, sameDisc);
@@ -367,14 +389,14 @@ TagEditorDialog::TagEditorDialog(const QVector<Track>& tracks,
 
     // Disc Subtitle
     const bool sameDiscSub = allSameValue(m_tracks, [](const Track& t) { return t.discSubtitle; });
-    m_editDiscSubtitle = new QLineEdit(sameDiscSub ? first.discSubtitle : QString(), this);
-    m_editDiscSubtitle->setPlaceholderText(sameDiscSub ? "e.g. Scores, Songs 1927-1953 (optional)" : "<keep existing>");
+    m_editDiscSubtitle = new QLineEdit(sameDiscSub ? first.discSubtitle : QString(), topPane);
+    m_editDiscSubtitle->setPlaceholderText(sameDiscSub ? "e.g. Scores, Songs 1927-1953" : "<keep per-track>");
     addFieldRow("Disc Subtitle", m_chkDiscSubtitle, m_editDiscSubtitle, sameDiscSub);
     connect(m_editDiscSubtitle, &QLineEdit::textEdited, this, [this]() { m_chkDiscSubtitle->setChecked(true); });
 
     // Album Type
     const bool sameType = allSameValue(m_tracks, [](const Track& t) { return t.albumType; });
-    m_comboAlbumType = new QComboBox(this);
+    m_comboAlbumType = new QComboBox(topPane);
     m_comboAlbumType->setEditable(true);
     QStringList types = {
         "", "Studio", "Live", "EP", "Single", "Compilation", "Box Set", "Bootleg",
@@ -391,24 +413,111 @@ TagEditorDialog::TagEditorDialog(const QVector<Track>& tracks,
     addFieldRow("Album Type", m_chkAlbumType, m_comboAlbumType, sameType);
     connect(m_comboAlbumType, &QComboBox::editTextChanged, this, [this]() { m_chkAlbumType->setChecked(true); });
 
+    // Mood
+    const bool sameMood = allSameValue(m_tracks, [](const Track& t) { return t.mood; });
+    m_editMood = new QLineEdit(sameMood ? first.mood : QString(), topPane);
+    if (!sameMood) m_editMood->setPlaceholderText("<keep per-track>");
+    addFieldRow("Mood", m_chkMood, m_editMood, sameMood);
+    connect(m_editMood, &QLineEdit::textEdited, this, [this]() { m_chkMood->setChecked(true); });
+
+    // BPM
+    const bool sameBpm = allSameValue(m_tracks, [](const Track& t) { return t.bpm; });
+    m_spinBpm = new QSpinBox(topPane);
+    m_spinBpm->setRange(0, 400);
+    m_spinBpm->setSpecialValueText("Unset");
+    m_spinBpm->setValue(sameBpm ? first.bpm : 0);
+    addFieldRow("BPM", m_chkBpm, m_spinBpm, sameBpm);
+    connect(m_spinBpm, QOverload<int>::of(&QSpinBox::valueChanged), this, [this]() { m_chkBpm->setChecked(true); });
+
     // Compilation
     const bool sameComp = allSameValue(m_tracks, [](const Track& t) { return t.isCompilation; });
-    m_editCompilation = new QCheckBox("Part of a compilation (Various Artists)", this);
+    m_editCompilation = new QCheckBox("Part of a compilation (Various Artists)", topPane);
     m_editCompilation->setChecked(sameComp ? first.isCompilation : false);
     addFieldRow("Compilation", m_chkCompilation, m_editCompilation, sameComp);
     connect(m_editCompilation, &QCheckBox::toggled, this, [this]() { m_chkCompilation->setChecked(true); });
 
     grid->setColumnStretch(1, 1);
+    grid->setColumnStretch(3, 1);
     bodyRow->addLayout(grid, 1);
-    root->addLayout(bodyRow);
+    splitter->addWidget(topPane);
+
+    // ── Bottom Pane: Full Per-Track Editable Table (always shown for albums / multi-track) ──
+    if (m_batch) {
+        auto* bottomPane = new QWidget(splitter);
+        auto* botLay = new QVBoxLayout(bottomPane);
+        botLay->setContentsMargins(0, 4, 0, 0);
+        botLay->setSpacing(6);
+
+        auto* toolBar = new QHBoxLayout();
+        toolBar->setSpacing(6);
+
+        auto* applyBtn = new QPushButton("Apply Checked to All Tracks ↓", bottomPane);
+        applyBtn->setStyleSheet("QPushButton { background: #f5a623; color: #121318; font-weight: 700; padding: 4px 10px; border-radius: 4px; }"
+                                "QPushButton:hover { background: #ffc04d; }");
+        connect(applyBtn, &QPushButton::clicked, this, &TagEditorDialog::onApplyBatchToTable);
+
+        auto* autoNumBtn = new QPushButton("Auto-Number (01..N per Disc)", bottomPane);
+        connect(autoNumBtn, &QPushButton::clicked, this, &TagEditorDialog::onAutoNumberTracks);
+
+        auto* titleCaseBtn = new QPushButton("Title Case Titles", bottomPane);
+        connect(titleCaseBtn, &QPushButton::clicked, this, &TagEditorDialog::onTitleCaseTitles);
+
+        auto* guessBtn = new QPushButton("Guess Title from Filename", bottomPane);
+        connect(guessBtn, &QPushButton::clicked, this, &TagEditorDialog::onGuessFromFilename);
+
+        toolBar->addWidget(applyBtn);
+        toolBar->addWidget(autoNumBtn);
+        toolBar->addWidget(titleCaseBtn);
+        toolBar->addWidget(guessBtn);
+        toolBar->addStretch();
+        botLay->addLayout(toolBar);
+
+        m_trackTable = new QTableWidget(bottomPane);
+        m_trackTable->setColumnCount(13);
+        m_trackTable->setHorizontalHeaderLabels({
+            "Disc", "#", "Title", "Artist", "Album", "Album Artist",
+            "Genre", "Year", "Disc Subtitle", "Album Type", "Mood", "BPM", "Filename"
+        });
+        m_trackTable->setAlternatingRowColors(true);
+        m_trackTable->setSelectionBehavior(QAbstractItemView::SelectRows);
+        m_trackTable->setEditTriggers(QAbstractItemView::DoubleClicked | QAbstractItemView::EditKeyPressed | QAbstractItemView::AnyKeyPressed);
+        m_trackTable->verticalHeader()->setDefaultSectionSize(24);
+        m_trackTable->verticalHeader()->setVisible(false);
+        m_trackTable->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
+        m_trackTable->setColumnWidth(0, 44);
+        m_trackTable->setColumnWidth(1, 44);
+        m_trackTable->setColumnWidth(2, 220);
+        m_trackTable->setColumnWidth(3, 150);
+        m_trackTable->setColumnWidth(4, 170);
+        m_trackTable->setColumnWidth(5, 130);
+        m_trackTable->setColumnWidth(6, 110);
+        m_trackTable->setColumnWidth(7, 56);
+        m_trackTable->setColumnWidth(8, 140);
+        m_trackTable->setColumnWidth(9, 110);
+        m_trackTable->setColumnWidth(10, 85);
+        m_trackTable->setColumnWidth(11, 52);
+        m_trackTable->setColumnWidth(12, 180);
+
+        populateTrackTable();
+        botLay->addWidget(m_trackTable, 1);
+        splitter->addWidget(bottomPane);
+        splitter->setStretchFactor(0, 0);
+        splitter->setStretchFactor(1, 1);
+    }
+
+    root->addWidget(splitter, 1);
 
     auto* bottomRow = new QHBoxLayout();
     auto* inspectorBtn = new QPushButton("Tag Inspector (Raw Frames)...", this);
     inspectorBtn->setEnabled(!m_tracks.isEmpty() && !m_tracks.first().path.startsWith("cue://"));
-    inspectorBtn->setToolTip("View, add, edit, or delete every raw metadata tag frame in this audio file");
+    inspectorBtn->setToolTip("View, add, edit, or delete every raw metadata tag frame in the selected audio file");
     connect(inspectorBtn, &QPushButton::clicked, this, [this]() {
         if (m_tracks.isEmpty()) return;
-        TagInspectorDialog dlg(m_tracks.first().path, this);
+        int idx = 0;
+        if (m_trackTable && m_trackTable->currentRow() >= 0 && m_trackTable->currentRow() < m_tracks.size()) {
+            idx = m_trackTable->currentRow();
+        }
+        TagInspectorDialog dlg(m_tracks[idx].path, this);
         dlg.exec();
     });
 
@@ -419,6 +528,122 @@ TagEditorDialog::TagEditorDialog(const QVector<Track>& tracks,
     bottomRow->addStretch();
     bottomRow->addWidget(buttons);
     root->addLayout(bottomRow);
+}
+
+void TagEditorDialog::populateTrackTable() {
+    if (!m_trackTable) return;
+    m_trackTable->setRowCount(m_tracks.size());
+    for (int i = 0; i < m_tracks.size(); ++i) {
+        const Track& t = m_tracks[i];
+        m_trackTable->setItem(i, 0, new QTableWidgetItem(QString::number(qMax(1, t.discNumber))));
+        m_trackTable->setItem(i, 1, new QTableWidgetItem(t.trackNumber > 0 ? QString::number(t.trackNumber) : QString()));
+        m_trackTable->setItem(i, 2, new QTableWidgetItem(t.title));
+        m_trackTable->setItem(i, 3, new QTableWidgetItem(t.artist));
+        m_trackTable->setItem(i, 4, new QTableWidgetItem(t.album));
+        m_trackTable->setItem(i, 5, new QTableWidgetItem(t.albumArtist));
+        m_trackTable->setItem(i, 6, new QTableWidgetItem(t.genre));
+        m_trackTable->setItem(i, 7, new QTableWidgetItem(t.year > 0 ? QString::number(t.year) : QString()));
+        m_trackTable->setItem(i, 8, new QTableWidgetItem(t.discSubtitle));
+        m_trackTable->setItem(i, 9, new QTableWidgetItem(t.albumType));
+        m_trackTable->setItem(i, 10, new QTableWidgetItem(t.mood));
+        m_trackTable->setItem(i, 11, new QTableWidgetItem(t.bpm > 0 ? QString::number(t.bpm) : QString()));
+
+        auto* fnItem = new QTableWidgetItem(QFileInfo(t.path).fileName());
+        fnItem->setFlags(fnItem->flags() & ~Qt::ItemIsEditable);
+        fnItem->setForeground(QColor("#8c92a4"));
+        fnItem->setToolTip(t.path);
+        m_trackTable->setItem(i, 12, fnItem);
+    }
+}
+
+void TagEditorDialog::syncTableToTracks() {
+    if (!m_trackTable) return;
+    auto cellText = [&](int r, int c) -> QString {
+        if (auto* it = m_trackTable->item(r, c)) return it->text().trimmed();
+        return {};
+    };
+    const int n = qMin(m_tracks.size(), m_trackTable->rowCount());
+    for (int i = 0; i < n; ++i) {
+        Track& t = m_tracks[i];
+        const int disc = cellText(i, 0).toInt();
+        t.discNumber = disc > 0 ? disc : 1;
+        t.trackNumber = qMax(0, cellText(i, 1).toInt());
+        t.title = cellText(i, 2);
+        t.artist = cellText(i, 3);
+        t.album = cellText(i, 4);
+        t.albumArtist = cellText(i, 5);
+        t.genre = cellText(i, 6);
+        t.year = qMax(0, cellText(i, 7).toInt());
+        t.discSubtitle = cellText(i, 8);
+        t.albumType = cellText(i, 9);
+        t.mood = cellText(i, 10);
+        t.bpm = qMax(0, cellText(i, 11).toInt());
+    }
+}
+
+void TagEditorDialog::onApplyBatchToTable() {
+    if (!m_trackTable) return;
+    syncTableToTracks();
+    for (Track& t : m_tracks) {
+        if (m_chkTitle->isChecked()) t.title = m_editTitle->text().trimmed();
+        if (m_chkArtist->isChecked()) t.artist = m_editArtist->text().trimmed();
+        if (m_chkAlbumArtist->isChecked()) t.albumArtist = m_editAlbumArtist->text().trimmed();
+        if (m_chkAlbum->isChecked()) t.album = m_editAlbum->text().trimmed();
+        if (m_chkGenre->isChecked()) t.genre = m_editGenre->text().trimmed();
+        if (m_chkYear->isChecked()) t.year = m_spinYear->value();
+        if (m_chkTrack->isChecked()) t.trackNumber = m_spinTrack->value();
+        if (m_chkDisc->isChecked()) t.discNumber = m_spinDisc->value();
+        if (m_chkDiscSubtitle->isChecked()) t.discSubtitle = m_editDiscSubtitle->text().trimmed();
+        if (m_chkAlbumType->isChecked()) t.albumType = m_comboAlbumType->currentText().trimmed();
+        if (m_chkMood->isChecked()) t.mood = m_editMood->text().trimmed();
+        if (m_chkBpm->isChecked()) t.bpm = m_spinBpm->value();
+        if (m_chkCompilation->isChecked()) t.isCompilation = m_editCompilation->isChecked();
+    }
+    populateTrackTable();
+}
+
+void TagEditorDialog::onAutoNumberTracks() {
+    if (!m_trackTable) return;
+    syncTableToTracks();
+    QHash<int, int> discCounter;
+    for (Track& t : m_tracks) {
+        const int d = qMax(1, t.discNumber);
+        t.trackNumber = ++discCounter[d];
+    }
+    populateTrackTable();
+}
+
+void TagEditorDialog::onTitleCaseTitles() {
+    if (!m_trackTable) return;
+    syncTableToTracks();
+    for (Track& t : m_tracks) {
+        QStringList words = t.title.split(' ', Qt::KeepEmptyParts);
+        for (QString& w : words) {
+            if (!w.isEmpty()) {
+                w = w.left(1).toUpper() + w.mid(1).toLower();
+            }
+        }
+        t.title = words.join(' ');
+    }
+    populateTrackTable();
+}
+
+void TagEditorDialog::onGuessFromFilename() {
+    if (!m_trackTable) return;
+    syncTableToTracks();
+    static const QRegularExpression leadNumRe(R"(^\s*(\d{1,3})\s*[-._)]\s*(.+)$)");
+    for (Track& t : m_tracks) {
+        QString base = QFileInfo(t.path).completeBaseName();
+        base.replace('_', ' ');
+        const auto m = leadNumRe.match(base);
+        if (m.hasMatch()) {
+            if (t.trackNumber <= 0) t.trackNumber = m.captured(1).toInt();
+            t.title = m.captured(2).trimmed();
+        } else if (!base.trimmed().isEmpty()) {
+            t.title = base.trimmed();
+        }
+    }
+    populateTrackTable();
 }
 
 void TagEditorDialog::onChooseCover() {
@@ -463,20 +688,31 @@ void TagEditorDialog::onSave() {
         newArtHash = saveArtBytesToCache(m_newArtBytes, m_artCacheDir);
     }
 
+    if (m_batch && m_trackTable) {
+        syncTableToTracks();
+        if (m_chkCompilation->isChecked()) {
+            for (Track& t : m_tracks) t.isCompilation = m_editCompilation->isChecked();
+        }
+    } else {
+        for (Track& t : m_tracks) {
+            if (m_chkTitle->isChecked()) t.title = m_editTitle->text().trimmed();
+            if (m_chkArtist->isChecked()) t.artist = m_editArtist->text().trimmed();
+            if (m_chkAlbumArtist->isChecked()) t.albumArtist = m_editAlbumArtist->text().trimmed();
+            if (m_chkAlbum->isChecked()) t.album = m_editAlbum->text().trimmed();
+            if (m_chkGenre->isChecked()) t.genre = m_editGenre->text().trimmed();
+            if (m_chkYear->isChecked()) t.year = m_spinYear->value();
+            if (m_chkTrack->isChecked()) t.trackNumber = m_spinTrack->value();
+            if (m_chkDisc->isChecked()) t.discNumber = m_spinDisc->value();
+            if (m_chkDiscSubtitle->isChecked()) t.discSubtitle = m_editDiscSubtitle->text().trimmed();
+            if (m_chkAlbumType->isChecked()) t.albumType = m_comboAlbumType->currentText().trimmed();
+            if (m_chkMood->isChecked()) t.mood = m_editMood->text().trimmed();
+            if (m_chkBpm->isChecked()) t.bpm = m_spinBpm->value();
+            if (m_chkCompilation->isChecked()) t.isCompilation = m_editCompilation->isChecked();
+        }
+    }
+
     QStringList failedFiles;
     for (Track& t : m_tracks) {
-        if (m_chkTitle->isChecked()) t.title = m_editTitle->text().trimmed();
-        if (m_chkArtist->isChecked()) t.artist = m_editArtist->text().trimmed();
-        if (m_chkAlbumArtist->isChecked()) t.albumArtist = m_editAlbumArtist->text().trimmed();
-        if (m_chkAlbum->isChecked()) t.album = m_editAlbum->text().trimmed();
-        if (m_chkGenre->isChecked()) t.genre = m_editGenre->text().trimmed();
-        if (m_chkYear->isChecked()) t.year = m_spinYear->value();
-        if (m_chkTrack->isChecked()) t.trackNumber = m_spinTrack->value();
-        if (m_chkDisc->isChecked()) t.discNumber = m_spinDisc->value();
-        if (m_chkDiscSubtitle->isChecked()) t.discSubtitle = m_editDiscSubtitle->text().trimmed();
-        if (m_chkAlbumType->isChecked()) t.albumType = m_comboAlbumType->currentText().trimmed();
-        if (m_chkCompilation->isChecked()) t.isCompilation = m_editCompilation->isChecked();
-
         if (m_artAction == ArtAction::Replace) {
             t.artHash = newArtHash;
         } else if (m_artAction == ArtAction::Remove) {
