@@ -367,21 +367,37 @@ QVector<Track> parseCueSheet(const QFileInfo& cueFi,
 
     if (entries.isEmpty()) return result;
 
+    // Only split files via CUE when a single audio file actually contains multiple tracks
+    // (true single-image CD rips). Multi-file EAC .cue sheets (1 track per .flac/.wav)
+    // should be skipped so the individual audio files are scanned directly with their real tags.
+    QHash<QString, int> tracksPerFile;
+    for (const auto& e : entries) {
+        tracksPerFile[e.audioFile]++;
+    }
+    QVector<CueEntry> multiEntries;
+    multiEntries.reserve(entries.size());
+    for (const auto& e : entries) {
+        if (tracksPerFile.value(e.audioFile) > 1) {
+            multiEntries.append(e);
+        }
+    }
+    if (multiEntries.isEmpty()) return result;
+
     // Cache base audio properties per referenced file
     QHash<QString, Track> baseInfo;
-    for (const auto& e : entries) {
+    for (const auto& e : multiEntries) {
         if (!baseInfo.contains(e.audioFile)) {
             referencedAudioFiles.insert(e.audioFile);
             baseInfo.insert(e.audioFile, scanFile(QFileInfo(e.audioFile), artCacheDir, dirArtCache));
         }
     }
 
-    for (int i = 0; i < entries.size(); ++i) {
-        const auto& e = entries[i];
+    for (int i = 0; i < multiEntries.size(); ++i) {
+        const auto& e = multiEntries[i];
         const Track& base = baseInfo[e.audioFile];
         double endSec = 0.0;
-        if (i + 1 < entries.size() && entries[i + 1].audioFile == e.audioFile) {
-            endSec = entries[i + 1].startSec;
+        if (i + 1 < multiEntries.size() && multiEntries[i + 1].audioFile == e.audioFile) {
+            endSec = multiEntries[i + 1].startSec;
         } else if (base.durationMs > 0) {
             endSec = base.durationMs / 1000.0;
         }

@@ -1798,6 +1798,17 @@ bool Database::upsertTracksToInbox(const QVector<Track>& tracks) {
         }
         sqlite3_finalize(stmt);
     }
+    sqlite3_stmt* delCueStmt = nullptr;
+    if (sqlite3_prepare_v2(m_db, "DELETE FROM tracks WHERE path LIKE ?", -1, &delCueStmt, nullptr) == SQLITE_OK) {
+        for (const Track& t : tracks) {
+            if (t.path.contains("#cue=")) continue;
+            const QByteArray pat = (t.path + "#cue=%").toUtf8();
+            sqlite3_reset(delCueStmt);
+            sqlite3_bind_text(delCueStmt, 1, pat.constData(), pat.size(), SQLITE_TRANSIENT);
+            sqlite3_step(delCueStmt);
+        }
+        sqlite3_finalize(delCueStmt);
+    }
     sqlite3_exec(m_db, "COMMIT;", nullptr, nullptr, nullptr);
     return true;
 }

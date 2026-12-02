@@ -139,7 +139,8 @@ bool writeEmbeddedCoverArt(const QString& path,
 }
 
 bool writeTrackTagsToFile(const Track& t) {
-    if (t.path.isEmpty() || t.path.startsWith("cue://") || t.path.startsWith("http", Qt::CaseInsensitive)) {
+    if (t.path.isEmpty() || t.path.startsWith("cue://") || t.path.contains("#cue=") ||
+        t.path.startsWith("http", Qt::CaseInsensitive)) {
         return false;
     }
     const QByteArray encodedPath = QFile::encodeName(t.path);
