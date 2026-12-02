@@ -440,6 +440,7 @@ void AlbumGridView::contextMenuEvent(QContextMenuEvent* event) {
     QAction* newPlAct = plMenu->addAction("New Playlist...");
 
     QAction* editTagsAct = menu.addAction(multi ? QString("Edit Tags (%1 Albums)...").arg(sel.size()) : QStringLiteral("Edit Album Tags..."));
+    QAction* combineAct = multi ? menu.addAction(QString("Combine %1 Albums into Multi-Disc Album...").arg(sel.size())) : nullptr;
     QMenu* toolsMenu = menu.addMenu("Tools");
     QAction* autoTagAct = toolsMenu->addAction("Auto-Tag & Fetch Art (MusicBrainz)...");
     QAction* autoTagFileAct = toolsMenu->addAction("Auto-Tag from Filename...");
@@ -508,6 +509,8 @@ void AlbumGridView::contextMenuEvent(QContextMenuEvent* event) {
     } else if (chosen == editTagsAct) {
         if (multi) emit editAlbumsTagsRequested(sel);
         else emit editAlbumTagsRequested(*a);
+    } else if (combineAct && chosen == combineAct) {
+        emit combineAlbumsRequested(sel);
     } else if (chosen == autoTagAct) {
         emit autoTagAlbumRequested(*a);
     } else if (chosen == autoTagFileAct) {

@@ -2148,6 +2148,7 @@ void MainWindow::setupUi() {
         const auto all = collectTracksForAlbums(albums);
         if (!all.isEmpty()) openTagEditor(all);
     });
+    connect(m_albumGrid, &AlbumGridView::combineAlbumsRequested, this, &MainWindow::combineAlbumsAsMultiDisc);
     connect(m_albumGrid, &AlbumGridView::albumsAddToPlaylistRequested, this, [this, collectTracksForAlbums](const QVector<Album>& albums, const QString& plId) {
         const auto all = collectTracksForAlbums(albums);
         QStringList paths;
@@ -3179,6 +3180,236 @@ void MainWindow::groupTracksAsSinglesChart(const QVector<Track>& tracks) {
     updateStatusSelection(QString("Grouped %1 track(s) as Singles Chart (%2 written to file tags)")
                               .arg(updated.size())
                               .arg(diskOk));
+}
+
+void MainWindow::combineAlbumsAsMultiDisc(const QVector<Album>& albums) {
+    if (albums.size() < 2) return;
+
+    Collection active;
+    if (!m_viewingInbox) {
+        for (const auto& c : m_collections) {
+            if (c.id == m_activeCollectionId) {
+                active = c;
+                break;
+            }
+        }
+        if (active.id.isEmpty()) return;
+    }
+
+    struct DiscEntry {
+        Album album;
+        QVector<Track> tracks;
+        int discNumber = 0;
+        QString subtitle;
+        QString cleanedBase;
+    };
+
+    const QRegularExpression discRe(
+        R"((?:[\s,\-\x{2013}\x{2014}/:]*[\(\[]?\s*(?:CD|Disc|Disk|Vol\.?|Volume|Part)\s*0*(\d+)\s*[\)\]]?)(?:\s*[\-\x{2013}\x{2014}:]\s*|\s+)?(.*)?$)",
+        QRegularExpression::CaseInsensitiveOption);
+
+    QVector<DiscEntry> entries;
+    entries.reserve(albums.size());
+    QSet<QString> artistSet;
+    bool anyCompilation = false;
+
+    for (const Album& alb : albums) {
+        DiscEntry e;
+        e.album = alb;
+        e.tracks = queryTracksForAlbum(active, alb);
+        if (e.tracks.isEmpty()) continue;
+
+        const QRegularExpressionMatch m = discRe.match(alb.album);
+        if (m.hasMatch()) {
+            e.discNumber = m.captured(1).toInt();
+            e.cleanedBase = alb.album.left(m.capturedStart()).trimmed();
+            QString after = m.captured(2).trimmed();
+            while (after.startsWith('-') || after.startsWith(':') || after.startsWith(QChar(0x2013)) || after.startsWith(QChar(0x2014))) {
+                after = after.mid(1).trimmed();
+            }
+            if (e.cleanedBase.isEmpty() && !after.isEmpty()) {
+                e.cleanedBase = after;
+            } else {
+                e.subtitle = after;
+            }
+        } else {
+            e.cleanedBase = alb.album.trimmed();
+        }
+
+        // Fall back to existing disc subtitle on tracks if none parsed from album title
+        if (e.subtitle.isEmpty()) {
+            for (const Track& t : e.tracks) {
+                if (!t.discSubtitle.trimmed().isEmpty()) {
+                    e.subtitle = t.discSubtitle.trimmed();
+                    break;
+                }
+            }
+        }
+        if (!alb.albumArtist.isEmpty()) artistSet.insert(alb.albumArtist);
+        if (alb.isCompilation) anyCompilation = true;
+        entries.append(std::move(e));
+    }
+
+    if (entries.size() < 2) return;
+
+    // Sort detected discs in natural order (detected disc # first, then album name)
+    std::sort(entries.begin(), entries.end(), [](const DiscEntry& a, const DiscEntry& b) {
+        if (a.discNumber > 0 && b.discNumber > 0 && a.discNumber != b.discNumber) {
+            return a.discNumber < b.discNumber;
+        }
+        if ((a.discNumber > 0) != (b.discNumber > 0)) {
+            return a.discNumber > 0;
+        }
+        return a.album.album.compare(b.album.album, Qt::CaseInsensitive) < 0;
+    });
+
+    // Assign sequential disc numbers for any entries without a parsed number
+    QSet<int> usedDiscs;
+    for (const auto& e : entries) {
+        if (e.discNumber > 0) usedDiscs.insert(e.discNumber);
+    }
+    int nextDisc = 1;
+    for (auto& e : entries) {
+        if (e.discNumber <= 0) {
+            while (usedDiscs.contains(nextDisc)) ++nextDisc;
+            e.discNumber = nextDisc;
+            usedDiscs.insert(nextDisc);
+        }
+    }
+
+    // Pick best default album title (most frequent non-empty cleanedBase)
+    QHash<QString, int> baseCounts;
+    QString defaultAlbumName = entries.first().cleanedBase;
+    int bestCount = 0;
+    for (const auto& e : entries) {
+        if (!e.cleanedBase.isEmpty()) {
+            const int c = ++baseCounts[e.cleanedBase];
+            if (c > bestCount) {
+                bestCount = c;
+                defaultAlbumName = e.cleanedBase;
+            }
+        }
+    }
+    if (defaultAlbumName.isEmpty()) defaultAlbumName = entries.first().album.album;
+
+    QString defaultAlbumArtist;
+    if (artistSet.size() == 1) {
+        defaultAlbumArtist = *artistSet.begin();
+    } else if (anyCompilation || artistSet.size() > 1) {
+        defaultAlbumArtist = "Various Artists";
+    }
+
+    QDialog dlg(this);
+    dlg.setWindowTitle(QString("Combine %1 Albums into Multi-Disc Album").arg(entries.size()));
+    dlg.resize(680, 440);
+    auto* lay = new QVBoxLayout(&dlg);
+    lay->setSpacing(10);
+
+    auto* infoLbl = new QLabel(
+        "Merge the selected albums into a single multi-disc album. "
+        "Review the combined album name, disc numbers, and optional disc subtitles below:",
+        &dlg);
+    infoLbl->setWordWrap(true);
+    lay->addWidget(infoLbl);
+
+    auto* form = new QFormLayout();
+    auto* albumEdit = new QLineEdit(defaultAlbumName, &dlg);
+    albumEdit->setPlaceholderText("Combined album name...");
+    auto* artistEdit = new QLineEdit(defaultAlbumArtist, &dlg);
+    artistEdit->setPlaceholderText("Album Artist (leave blank to keep each track's existing Album Artist)");
+    form->addRow("Album Name:", albumEdit);
+    form->addRow("Album Artist:", artistEdit);
+    lay->addLayout(form);
+
+    auto* table = new QTableWidget(entries.size(), 4, &dlg);
+    table->setHorizontalHeaderLabels({"Original Album", "Tracks", "Disc #", "Disc Subtitle (optional)"});
+    table->verticalHeader()->setVisible(false);
+    table->setSelectionBehavior(QAbstractItemView::SelectRows);
+    table->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+    table->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+    table->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+    table->horizontalHeader()->setSectionResizeMode(3, QHeaderView::Stretch);
+
+    QVector<QSpinBox*> discSpins;
+    discSpins.reserve(entries.size());
+    for (int i = 0; i < entries.size(); ++i) {
+        const auto& e = entries[i];
+        auto* origItem = new QTableWidgetItem(e.album.album);
+        origItem->setFlags(origItem->flags() & ~Qt::ItemIsEditable);
+        table->setItem(i, 0, origItem);
+
+        auto* cntItem = new QTableWidgetItem(QString::number(e.tracks.size()));
+        cntItem->setFlags(cntItem->flags() & ~Qt::ItemIsEditable);
+        cntItem->setTextAlignment(Qt::AlignCenter);
+        table->setItem(i, 1, cntItem);
+
+        auto* spin = new QSpinBox(table);
+        spin->setRange(1, 99);
+        spin->setValue(e.discNumber);
+        table->setCellWidget(i, 2, spin);
+        discSpins.append(spin);
+
+        auto* subItem = new QTableWidgetItem(e.subtitle);
+        table->setItem(i, 3, subItem);
+    }
+    lay->addWidget(table, 1);
+
+    auto* writeDiskChk = new QCheckBox("Write updated Album, Album Artist, Disc #, and Disc Subtitle tags to audio files on disk", &dlg);
+    writeDiskChk->setChecked(true);
+    lay->addWidget(writeDiskChk);
+
+    auto* btns = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    btns->button(QDialogButtonBox::Ok)->setText("Combine Albums");
+    connect(btns, &QDialogButtonBox::accepted, &dlg, [&]() {
+        if (albumEdit->text().trimmed().isEmpty()) {
+            QMessageBox::warning(&dlg, "Album Name Required", "Please enter a name for the combined album.");
+            return;
+        }
+        dlg.accept();
+    });
+    connect(btns, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    lay->addWidget(btns);
+
+    if (dlg.exec() != QDialog::Accepted) return;
+
+    const QString targetAlbum = albumEdit->text().trimmed();
+    const QString targetArtist = artistEdit->text().trimmed();
+    const bool writeToDisk = writeDiskChk->isChecked();
+
+    QVector<Track> updated;
+    int diskOk = 0;
+    for (int i = 0; i < entries.size(); ++i) {
+        const int discNum = discSpins[i]->value();
+        const QString discSub = table->item(i, 3) ? table->item(i, 3)->text().trimmed() : QString();
+        for (Track t : entries[i].tracks) {
+            t.album = targetAlbum;
+            if (!targetArtist.isEmpty()) {
+                t.albumArtist = targetArtist;
+                if (targetArtist.compare("Various Artists", Qt::CaseInsensitive) == 0) {
+                    t.isCompilation = true;
+                }
+            }
+            t.discNumber = discNum;
+            t.discSubtitle = discSub;
+            if (writeToDisk && !t.path.isEmpty() && !t.path.startsWith("http", Qt::CaseInsensitive)) {
+                if (writeTrackTagsToFile(t)) {
+                    ++diskOk;
+                }
+            }
+            updated.append(t);
+        }
+    }
+
+    if (updated.isEmpty()) return;
+
+    m_db.upsertTracks(updated, m_viewingInbox);
+    closeAlbumDrawer();
+    refreshCurrentView(true);
+    updateStatusSelection(QString("Combined %1 albums (%2 tracks) into \"%3\"%4")
+                              .arg(entries.size())
+                              .arg(updated.size())
+                              .arg(targetAlbum)
+                              .arg(writeToDisk ? QString(" (%1 file tags updated)").arg(diskOk) : QString()));
 }
 
 void MainWindow::openAlbumDrawer(const Album& album) {

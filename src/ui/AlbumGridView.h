@@ -89,6 +89,7 @@ signals:
     void albumsPlayNextRequested(const QVector<honeycomb::Album>& albums);
     void albumsQueueRequested(const QVector<honeycomb::Album>& albums);
     void editAlbumsTagsRequested(const QVector<honeycomb::Album>& albums);
+    void combineAlbumsRequested(const QVector<honeycomb::Album>& albums);
     void albumsAddToPlaylistRequested(const QVector<honeycomb::Album>& albums, const QString& playlistId);
     void albumsAddToNewPlaylistRequested(const QVector<honeycomb::Album>& albums);
     void findArtistRequested(const QString& artist);

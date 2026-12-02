@@ -90,6 +90,7 @@ private:
     RuleGroup effectiveRules(const Collection& active) const;
     QVector<Track> queryTracksForAlbum(const Collection& active, const Album& album) const;
     void groupTracksAsSinglesChart(const QVector<Track>& tracks);
+    void combineAlbumsAsMultiDisc(const QVector<Album>& albums);
 
     void openAlbumDrawer(const Album& album);
     void closeAlbumDrawer();
