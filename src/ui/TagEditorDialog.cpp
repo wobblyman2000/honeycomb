@@ -139,17 +139,12 @@ bool writeEmbeddedCoverArt(const QString& path,
 }
 
 bool writeTrackTagsToFile(const Track& t) {
-    const QByteArray pathUtf8 = t.path.toUtf8();
-    TagLib::FileRef ref(pathUtf8.constData());
+    if (t.path.isEmpty() || t.path.startsWith("cue://") || t.path.startsWith("http", Qt::CaseInsensitive)) {
+        return false;
+    }
+    const QByteArray encodedPath = QFile::encodeName(t.path);
+    TagLib::FileRef ref(encodedPath.constData());
     if (ref.isNull() || !ref.file() || !ref.tag()) return false;
-
-    TagLib::Tag* tag = ref.tag();
-    tag->setTitle(TagLib::String(t.title.toStdWString()));
-    tag->setArtist(TagLib::String(t.artist.toStdWString()));
-    tag->setAlbum(TagLib::String(t.album.toStdWString()));
-    tag->setGenre(TagLib::String(t.genre.toStdWString()));
-    tag->setYear(static_cast<unsigned int>(qMax(0, t.year)));
-    tag->setTrack(static_cast<unsigned int>(qMax(0, t.trackNumber)));
 
     TagLib::PropertyMap props = ref.file()->properties();
 
@@ -161,8 +156,17 @@ bool writeTrackTagsToFile(const Track& t) {
         }
     };
 
+    // Update basic fields in PropertyMap FIRST so setProperties() never overwrites them with stale values
+    setOrErase("TITLE", t.title);
+    setOrErase("ALBUM", t.album);
+    setOrErase("DATE", t.year > 0 ? QString::number(t.year) : QString());
+    setOrErase("TRACKNUMBER", t.trackNumber > 0 ? QString::number(t.trackNumber) : QString());
     setOrErase("DISCNUMBER", t.discNumber > 0 ? QString::number(t.discNumber) : QString());
     setOrErase("DISCSUBTITLE", t.discSubtitle);
+    if (t.discSubtitle.trimmed().isEmpty()) {
+        props.erase("SETSUBTITLE");
+        props.erase("TSST");
+    }
     setOrErase("MOOD", t.mood);
     setOrErase("BPM", t.bpm > 0 ? QString::number(t.bpm) : QString());
     setOrErase("GROUPING", t.grouping);
@@ -181,6 +185,7 @@ bool writeTrackTagsToFile(const Track& t) {
     };
     setMultiValue("ARTIST", t.artist);
     setMultiValue("ALBUMARTIST", t.albumArtist);
+    props.erase("ALBUM ARTIST");
     setMultiValue("GENRE", t.genre);
     setMultiValue("COMPOSER", t.composer);
     setMultiValue("PUBLISHER", t.publisher);
@@ -191,6 +196,14 @@ bool writeTrackTagsToFile(const Track& t) {
     }
 
     ref.file()->setProperties(props);
+
+    // Also sync basic single-value fields on the TagUnion (e.g. ID3v1/ID3v2/APEv2/Xiph) AFTER setProperties()
+    TagLib::Tag* tag = ref.tag();
+    tag->setTitle(TagLib::String(t.title.toStdWString()));
+    tag->setAlbum(TagLib::String(t.album.toStdWString()));
+    tag->setYear(static_cast<unsigned int>(qMax(0, t.year)));
+    tag->setTrack(static_cast<unsigned int>(qMax(0, t.trackNumber)));
+
     return ref.save();
 }
 

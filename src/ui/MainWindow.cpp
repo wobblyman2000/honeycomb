@@ -3394,6 +3394,9 @@ void MainWindow::combineAlbumsAsMultiDisc(const QVector<Album>& albums) {
             if (writeToDisk && !t.path.isEmpty() && !t.path.startsWith("http", Qt::CaseInsensitive)) {
                 if (writeTrackTagsToFile(t)) {
                     ++diskOk;
+                    const QFileInfo fi(t.path);
+                    t.fileMtime = fi.lastModified().toSecsSinceEpoch();
+                    t.fileSize = fi.size();
                 }
             }
             updated.append(t);
@@ -3409,7 +3412,17 @@ void MainWindow::combineAlbumsAsMultiDisc(const QVector<Album>& albums) {
                               .arg(entries.size())
                               .arg(updated.size())
                               .arg(targetAlbum)
-                              .arg(writeToDisk ? QString(" (%1 file tags updated)").arg(diskOk) : QString()));
+                              .arg(writeToDisk ? QString(" (%1/%2 file tags written)").arg(diskOk).arg(updated.size()) : QString()));
+    if (writeToDisk && diskOk < updated.size()) {
+        QMessageBox::warning(
+            this,
+            "Some File Tags Could Not Be Written",
+            QString("Combined %1 tracks in the database, but only %2 of %3 audio files could be updated on disk.\n\n"
+                    "Check that the remaining files are writable (not read-only) and in a supported audio format.")
+                .arg(updated.size())
+                .arg(diskOk)
+                .arg(updated.size()));
+    }
 }
 
 void MainWindow::openAlbumDrawer(const Album& album) {
