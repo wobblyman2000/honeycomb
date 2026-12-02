@@ -744,7 +744,19 @@ void MainWindow::setupUi() {
     connect(m_inboxQuarantineCheck, &QCheckBox::toggled, this, &MainWindow::setScanNewToInbox);
     connect(inboxAddBtn, &QPushButton::clicked, this, &MainWindow::onScanFolderToInbox);
     connect(inboxPromoteSelBtn, &QPushButton::clicked, this, [this, promotePathsWithOptionalOrganize]() {
-        promotePathsWithOptionalOrganize(m_trackTable->selectedTrackPaths());
+        if (m_viewStack && m_viewStack->currentWidget() == m_albumGrid && m_albumGrid) {
+            const auto selAlbums = m_albumGrid->selectedAlbums();
+            QStringList paths;
+            Collection dummy;
+            for (const Album& alb : selAlbums) {
+                for (const Track& t : queryTracksForAlbum(dummy, alb)) {
+                    paths.append(t.path);
+                }
+            }
+            promotePathsWithOptionalOrganize(paths);
+        } else {
+            promotePathsWithOptionalOrganize(m_trackTable->selectedTrackPaths());
+        }
     });
     connect(inboxPromoteAllBtn, &QPushButton::clicked, this, [this, promotePathsWithOptionalOrganize]() {
         const auto tracks = m_db.queryInboxTracks();
@@ -2091,41 +2103,32 @@ void MainWindow::setupUi() {
     });
 
     // Album Grid Click (Drawer) & Double-Click (Play)
+    auto activeColForGrid = [this]() -> Collection {
+        for (const auto& c : m_collections) {
+            if (c.id == m_activeCollectionId) return c;
+        }
+        return Collection{};
+    };
     connect(m_albumGrid, &AlbumGridView::albumClicked, this, &MainWindow::openAlbumDrawer);
-    connect(m_albumGrid, &AlbumGridView::albumActivated, this, [this](const Album& alb) {
-        for (const auto& c : m_collections) {
-            if (c.id == m_activeCollectionId) {
-                playQueue(queryTracksForAlbum(c, alb), 0);
-                break;
-            }
-        }
+    connect(m_albumGrid, &AlbumGridView::albumActivated, this, [this, activeColForGrid](const Album& alb) {
+        if (!m_viewingInbox && m_activeCollectionId.isEmpty()) return;
+        playQueue(queryTracksForAlbum(activeColForGrid(), alb), 0);
     });
-    connect(m_albumGrid, &AlbumGridView::albumPlayNextRequested, this, [this](const Album& alb) {
-        for (const auto& c : m_collections) {
-            if (c.id == m_activeCollectionId) {
-                playNextTracks(queryTracksForAlbum(c, alb));
-                break;
-            }
-        }
+    connect(m_albumGrid, &AlbumGridView::albumPlayNextRequested, this, [this, activeColForGrid](const Album& alb) {
+        if (!m_viewingInbox && m_activeCollectionId.isEmpty()) return;
+        playNextTracks(queryTracksForAlbum(activeColForGrid(), alb));
     });
-    connect(m_albumGrid, &AlbumGridView::albumQueueRequested, this, [this](const Album& alb) {
-        for (const auto& c : m_collections) {
-            if (c.id == m_activeCollectionId) {
-                const auto tracks = queryTracksForAlbum(c, alb);
-                for (const auto& t : tracks) enqueueTrack(t);
-                break;
-            }
-        }
+    connect(m_albumGrid, &AlbumGridView::albumQueueRequested, this, [this, activeColForGrid](const Album& alb) {
+        if (!m_viewingInbox && m_activeCollectionId.isEmpty()) return;
+        const auto tracks = queryTracksForAlbum(activeColForGrid(), alb);
+        for (const auto& t : tracks) enqueueTrack(t);
     });
-    auto collectTracksForAlbums = [this](const QVector<Album>& albums) -> QVector<Track> {
+    auto collectTracksForAlbums = [this, activeColForGrid](const QVector<Album>& albums) -> QVector<Track> {
         QVector<Track> all;
-        for (const auto& c : m_collections) {
-            if (c.id == m_activeCollectionId) {
-                for (const Album& alb : albums) {
-                    all.append(queryTracksForAlbum(c, alb));
-                }
-                break;
-            }
+        if (!m_viewingInbox && m_activeCollectionId.isEmpty()) return all;
+        const Collection c = activeColForGrid();
+        for (const Album& alb : albums) {
+            all.append(queryTracksForAlbum(c, alb));
         }
         return all;
     };
@@ -2163,110 +2166,64 @@ void MainWindow::setupUi() {
         if (!paths.isEmpty()) onNewPlaylist(paths);
     });
     connect(m_albumGrid, &AlbumGridView::findArtistRequested, this, &MainWindow::findArtist);
-    connect(m_albumGrid, &AlbumGridView::albumTypeChangeRequested, this, [this](const Album& alb, const QString& albumType) {
+    connect(m_albumGrid, &AlbumGridView::albumTypeChangeRequested, this, [this, activeColForGrid](const Album& alb, const QString& albumType) {
         if (!alb.folderPath.isEmpty()) {
-            for (const auto& c : m_collections) {
-                if (c.id == m_activeCollectionId) {
-                    QVector<Track> tracks = queryTracksForAlbum(c, alb);
-                    for (Track& t : tracks) {
-                        t.albumType = albumType;
-                    }
-                    m_db.upsertTracks(tracks);
-                    refreshCurrentView(true);
-                    break;
-                }
-            }
+            if (!m_viewingInbox && m_activeCollectionId.isEmpty()) return;
+            QVector<Track> tracks = queryTracksForAlbum(activeColForGrid(), alb);
+            for (Track& t : tracks) t.albumType = albumType;
+            m_db.upsertTracks(tracks, m_viewingInbox);
+            refreshCurrentView(true);
         } else if (m_db.setAlbumType(alb.album, alb.albumArtist, alb.isCompilation, albumType)) {
             refreshCurrentView(true);
         }
     });
-    connect(m_albumGrid, &AlbumGridView::editAlbumTagsRequested, this, [this](const Album& alb) {
-        for (const auto& c : m_collections) {
-            if (c.id == m_activeCollectionId) {
-                openTagEditor(queryTracksForAlbum(c, alb));
-                break;
-            }
-        }
+    connect(m_albumGrid, &AlbumGridView::editAlbumTagsRequested, this, [this, activeColForGrid](const Album& alb) {
+        if (!m_viewingInbox && m_activeCollectionId.isEmpty()) return;
+        openTagEditor(queryTracksForAlbum(activeColForGrid(), alb));
     });
-    connect(m_albumGrid, &AlbumGridView::autoTagAlbumRequested, this, [this](const Album& alb) {
-        for (const auto& c : m_collections) {
-            if (c.id == m_activeCollectionId) {
-                openAutoTagger(queryTracksForAlbum(c, alb));
-                break;
-            }
-        }
+    connect(m_albumGrid, &AlbumGridView::autoTagAlbumRequested, this, [this, activeColForGrid](const Album& alb) {
+        if (!m_viewingInbox && m_activeCollectionId.isEmpty()) return;
+        openAutoTagger(queryTracksForAlbum(activeColForGrid(), alb));
     });
-    connect(m_albumGrid, &AlbumGridView::autoTagFromFilenameAlbumRequested, this, [this](const Album& alb) {
-        for (const auto& c : m_collections) {
-            if (c.id == m_activeCollectionId) {
-                openAutoTagFromFilename(queryTracksForAlbum(c, alb));
-                break;
-            }
-        }
+    connect(m_albumGrid, &AlbumGridView::autoTagFromFilenameAlbumRequested, this, [this, activeColForGrid](const Album& alb) {
+        if (!m_viewingInbox && m_activeCollectionId.isEmpty()) return;
+        openAutoTagFromFilename(queryTracksForAlbum(activeColForGrid(), alb));
     });
-    connect(m_albumGrid, &AlbumGridView::batchTagToolsAlbumRequested, this, [this](const Album& alb) {
-        for (const auto& c : m_collections) {
-            if (c.id == m_activeCollectionId) {
-                openBatchTagTools(queryTracksForAlbum(c, alb));
-                break;
-            }
-        }
+    connect(m_albumGrid, &AlbumGridView::batchTagToolsAlbumRequested, this, [this, activeColForGrid](const Album& alb) {
+        if (!m_viewingInbox && m_activeCollectionId.isEmpty()) return;
+        openBatchTagTools(queryTracksForAlbum(activeColForGrid(), alb));
     });
-    connect(m_albumGrid, &AlbumGridView::setCustomTagAlbumRequested, this, [this](const Album& alb) {
-        for (const auto& c : m_collections) {
-            if (c.id == m_activeCollectionId) {
-                assignCustomTagToTracks(queryTracksForAlbum(c, alb));
-                break;
-            }
-        }
+    connect(m_albumGrid, &AlbumGridView::setCustomTagAlbumRequested, this, [this, activeColForGrid](const Album& alb) {
+        if (!m_viewingInbox && m_activeCollectionId.isEmpty()) return;
+        assignCustomTagToTracks(queryTracksForAlbum(activeColForGrid(), alb));
     });
-    connect(m_albumGrid, &AlbumGridView::organizeAlbumRequested, this, [this](const Album& alb) {
-        for (const auto& c : m_collections) {
-            if (c.id == m_activeCollectionId) {
-                openAutoOrganize(queryTracksForAlbum(c, alb));
-                break;
-            }
-        }
+    connect(m_albumGrid, &AlbumGridView::organizeAlbumRequested, this, [this, activeColForGrid](const Album& alb) {
+        if (!m_viewingInbox && m_activeCollectionId.isEmpty()) return;
+        openAutoOrganize(queryTracksForAlbum(activeColForGrid(), alb));
     });
-    connect(m_albumGrid, &AlbumGridView::convertAlbumRequested, this, [this](const Album& alb) {
-        for (const auto& c : m_collections) {
-            if (c.id == m_activeCollectionId) {
-                openConverter(queryTracksForAlbum(c, alb));
-                break;
-            }
-        }
+    connect(m_albumGrid, &AlbumGridView::convertAlbumRequested, this, [this, activeColForGrid](const Album& alb) {
+        if (!m_viewingInbox && m_activeCollectionId.isEmpty()) return;
+        openConverter(queryTracksForAlbum(activeColForGrid(), alb));
     });
     connect(m_albumGrid, &AlbumGridView::searchCoverArtRequested, this, &MainWindow::openCoverArtSearch);
-    connect(m_albumGrid, &AlbumGridView::analyzeReplayGainAlbumRequested, this, [this](const Album& alb) {
-        for (const auto& c : m_collections) {
-            if (c.id == m_activeCollectionId) {
-                openReplayGainScanner(queryTracksForAlbum(c, alb));
-                break;
-            }
-        }
+    connect(m_albumGrid, &AlbumGridView::analyzeReplayGainAlbumRequested, this, [this, activeColForGrid](const Album& alb) {
+        if (!m_viewingInbox && m_activeCollectionId.isEmpty()) return;
+        openReplayGainScanner(queryTracksForAlbum(activeColForGrid(), alb));
     });
-    connect(m_albumGrid, &AlbumGridView::albumAddToPlaylistRequested, this, [this](const Album& alb, const QString& plId) {
-        for (const auto& c : m_collections) {
-            if (c.id == m_activeCollectionId) {
-                const auto tracks = queryTracksForAlbum(c, alb);
-                QStringList paths;
-                for (const Track& t : tracks) paths.append(t.path);
-                m_db.addTracksToPlaylist(plId, paths);
-                loadCollectionsSidebar();
-                break;
-            }
-        }
+    connect(m_albumGrid, &AlbumGridView::albumAddToPlaylistRequested, this, [this, activeColForGrid](const Album& alb, const QString& plId) {
+        if (!m_viewingInbox && m_activeCollectionId.isEmpty()) return;
+        const auto tracks = queryTracksForAlbum(activeColForGrid(), alb);
+        QStringList paths;
+        for (const Track& t : tracks) paths.append(t.path);
+        m_db.addTracksToPlaylist(plId, paths);
+        loadCollectionsSidebar();
     });
-    connect(m_albumGrid, &AlbumGridView::albumAddToNewPlaylistRequested, this, [this](const Album& alb) {
-        for (const auto& c : m_collections) {
-            if (c.id == m_activeCollectionId) {
-                const auto tracks = queryTracksForAlbum(c, alb);
-                QStringList paths;
-                for (const Track& t : tracks) paths.append(t.path);
-                onNewPlaylist(paths);
-                break;
-            }
-        }
+    connect(m_albumGrid, &AlbumGridView::albumAddToNewPlaylistRequested, this, [this, activeColForGrid](const Album& alb) {
+        if (!m_viewingInbox && m_activeCollectionId.isEmpty()) return;
+        const auto tracks = queryTracksForAlbum(activeColForGrid(), alb);
+        QStringList paths;
+        for (const Track& t : tracks) paths.append(t.path);
+        onNewPlaylist(paths);
     });
 
     // Drawer controls
@@ -2725,6 +2682,14 @@ void MainWindow::activateCollection(const QString& id) {
 }
 
 void MainWindow::saveCurrentCollectionViewState() {
+    if (m_viewingInbox) {
+        QSettings s("Honeycomb", "Honeycomb");
+        s.setValue("ui/inbox/viewMode", m_viewModeCombo->currentData().toInt());
+        s.setValue("ui/inbox/sortOrder", m_sortCombo->currentData().toInt());
+        s.setValue("ui/inbox/artworkSize", m_artZoomSlider->value());
+        s.setValue("ui/inbox/groupByFolder", m_groupByFolderBtn->isChecked());
+        return;
+    }
     for (auto& c : m_collections) {
         if (c.id == m_activeCollectionId) {
             c.viewMode = static_cast<ViewMode>(m_viewModeCombo->currentData().toInt());
@@ -2831,16 +2796,6 @@ void MainWindow::refreshCurrentView(bool resetColumnBrowser) {
         return out;
     };
 
-    if (m_viewingInbox) {
-        m_artZoomSlider->setVisible(false);
-        closeAlbumDrawer();
-        m_viewStack->setCurrentWidget(m_trackTable);
-        const auto inTracks = filterTracksByAlpha(m_db.queryInboxTracks(m_searchEdit->text()), false);
-        m_trackTable->setTracks(inTracks);
-        updateStatusSelection(QString("%1 tracks in Inbox").arg(inTracks.size()));
-        return;
-    }
-
     if (!m_activePlaylistId.isEmpty()) {
         m_artZoomSlider->setVisible(false);
         closeAlbumDrawer();
@@ -2852,12 +2807,14 @@ void MainWindow::refreshCurrentView(bool resetColumnBrowser) {
     }
 
     Collection active;
-    bool found = false;
-    for (const auto& c : m_collections) {
-        if (c.id == m_activeCollectionId) {
-            active = c;
-            found = true;
-            break;
+    bool found = m_viewingInbox;
+    if (!m_viewingInbox) {
+        for (const auto& c : m_collections) {
+            if (c.id == m_activeCollectionId) {
+                active = c;
+                found = true;
+                break;
+            }
         }
     }
     if (!found) return;
@@ -2866,13 +2823,59 @@ void MainWindow::refreshCurrentView(bool resetColumnBrowser) {
     const auto mode = static_cast<ViewMode>(m_viewModeCombo->currentData().toInt());
     const auto sort = static_cast<SortOrder>(m_sortCombo->currentData().toInt());
 
+    auto queryInboxFiltered = [&]() -> QVector<Track> {
+        QVector<Track> tracks = m_db.queryInboxTracks(search);
+        if (m_colBrowser && m_colBrowser->isVisible()) {
+            const QString g = m_colBrowser->selectedGenre();
+            const QString aa = m_colBrowser->selectedAlbumArtist();
+            const QString alb = m_colBrowser->selectedAlbum();
+            if (!g.isEmpty() || !aa.isEmpty() || !alb.isEmpty()) {
+                QVector<Track> out;
+                out.reserve(tracks.size());
+                for (const Track& t : tracks) {
+                    if (!g.isEmpty()) {
+                        const QString tg = t.genre.isEmpty() ? "Unknown Genre" : t.genre;
+                        if (tg.compare(g, Qt::CaseInsensitive) != 0) continue;
+                    }
+                    if (!aa.isEmpty()) {
+                        if (aa == "Various Artists") {
+                            const bool isVa = t.isCompilation ||
+                                              t.albumArtist.compare("Various Artists", Qt::CaseInsensitive) == 0;
+                            if (!isVa) continue;
+                        } else {
+                            bool matchedAa = false;
+                            for (const QString& part : t.albumArtist.split(';', Qt::SkipEmptyParts)) {
+                                if (part.trimmed().compare(aa, Qt::CaseInsensitive) == 0) { matchedAa = true; break; }
+                            }
+                            if (!matchedAa) {
+                                for (const QString& part : t.artist.split(';', Qt::SkipEmptyParts)) {
+                                    if (part.trimmed().compare(aa, Qt::CaseInsensitive) == 0) { matchedAa = true; break; }
+                                }
+                            }
+                            if (!matchedAa) continue;
+                        }
+                    }
+                    if (!alb.isEmpty()) {
+                        const QString talb = t.album.isEmpty() ? "Unknown Album" : t.album;
+                        if (talb.compare(alb, Qt::CaseInsensitive) != 0) continue;
+                    }
+                    out.append(t);
+                }
+                tracks = std::move(out);
+            }
+        }
+        return tracks;
+    };
+
     if (resetColumnBrowser && (m_colBrowser->isVisible() || (m_thumbBrowser && m_thumbBrowser->isVisible()))) {
-        const auto baseTracks = m_db.queryTracks(active.rules, search, sort);
+        const auto baseTracks = m_viewingInbox
+            ? m_db.queryInboxTracks(search)
+            : m_db.queryTracks(active.rules, search, sort);
         if (m_colBrowser->isVisible()) m_colBrowser->setTracks(baseTracks);
         if (m_thumbBrowser && m_thumbBrowser->isVisible()) m_thumbBrowser->setTracks(baseTracks);
     }
 
-    const RuleGroup rules = effectiveRules(active);
+    const RuleGroup rules = m_viewingInbox ? RuleGroup{} : effectiveRules(active);
     m_artZoomSlider->setVisible(mode == ViewMode::AlbumCovers);
     if (mode != ViewMode::AlbumCovers) {
         closeAlbumDrawer();
@@ -3021,14 +3024,16 @@ void MainWindow::refreshCurrentView(bool resetColumnBrowser) {
         return out;
     };
 
+    const QString inboxNote = m_viewingInbox ? QString(" in Inbox") : QString();
     const QString thumbNote = thumbActive ? QString("  [%1]").arg(m_thumbBrowser->activeFilterSummary()) : QString();
 
     if (mode == ViewMode::AlbumCovers) {
         m_viewStack->setCurrentWidget(m_albumGrid);
         m_albumGrid->setAvailableAlbumTypes(m_db.distinctAlbumTypes());
         QVector<Album> rawAlbums;
-        if (thumbActive) {
-            const auto filtered = filterTracksByThumb(m_db.queryTracks(rules, search, sort));
+        if (m_viewingInbox || thumbActive) {
+            const auto filtered = filterTracksByThumb(
+                m_viewingInbox ? queryInboxFiltered() : m_db.queryTracks(rules, search, sort));
             rawAlbums = albumsFromTracks(filtered);
         } else {
             rawAlbums = groupByFolder
@@ -3049,48 +3054,76 @@ void MainWindow::refreshCurrentView(bool resetColumnBrowser) {
             }
         }
         m_albumGrid->setAlbums(albums, m_showAlbumGroupHeaders, groupMode);
-        updateStatusSelection(QString("%1 %2%3").arg(albums.size()).arg(groupByFolder ? "folders" : "albums", thumbNote));
+        updateStatusSelection(QString("%1 %2%3%4").arg(albums.size()).arg(groupByFolder ? "folders" : "albums", inboxNote, thumbNote));
     } else if (mode == ViewMode::AlbumAndTracks) {
         m_viewStack->setCurrentWidget(m_albumTracks);
         const auto tracks = filterTracksByThumb(
-            m_db.queryTracks(rules, search, sort, QString(), QString(), active.limitCount, active.limitOrder));
-        const auto rawAlbums = thumbActive
+            m_viewingInbox
+                ? queryInboxFiltered()
+                : m_db.queryTracks(rules, search, sort, QString(), QString(), active.limitCount, active.limitOrder));
+        const auto rawAlbums = (m_viewingInbox || thumbActive)
                                    ? albumsFromTracks(tracks)
                                    : (groupByFolder
                                           ? m_db.queryFoldersAsAlbums(rules, search, sort)
                                           : m_db.queryAlbums(rules, search, sort));
         const auto albums = filterAlbumsByAlpha(rawAlbums, alphaByAlbum);
         m_albumTracks->setData(albums, tracks);
-        updateStatusSelection(QString("%1 %2, %3 tracks%4")
+        updateStatusSelection(QString("%1 %2, %3 tracks%4%5")
                                   .arg(albums.size())
                                   .arg(groupByFolder ? "folders" : "albums")
                                   .arg(tracks.size())
-                                  .arg(thumbNote));
+                                  .arg(inboxNote, thumbNote));
     } else if (mode == ViewMode::Artists) {
         m_viewStack->setCurrentWidget(m_artistsView);
         const auto tracks = filterTracksByAlpha(
             filterTracksByThumb(
-                m_db.queryTracks(rules, search, sort, QString(), QString(), active.limitCount, active.limitOrder)),
+                m_viewingInbox
+                    ? queryInboxFiltered()
+                    : m_db.queryTracks(rules, search, sort, QString(), QString(), active.limitCount, active.limitOrder)),
             false);
         m_artistsView->setTracks(tracks);
-        updateStatusSelection(QString("%1 tracks (Artists View)%2").arg(tracks.size()).arg(thumbNote));
+        updateStatusSelection(QString("%1 tracks (Artists View)%2%3").arg(tracks.size()).arg(inboxNote, thumbNote));
     } else {
         m_viewStack->setCurrentWidget(m_trackTable);
         const auto tracks = filterTracksByAlpha(
             filterTracksByThumb(
-                m_db.queryTracks(rules, search, sort, QString(), QString(), active.limitCount, active.limitOrder)),
+                m_viewingInbox
+                    ? queryInboxFiltered()
+                    : m_db.queryTracks(rules, search, sort, QString(), QString(), active.limitCount, active.limitOrder)),
             alphaByTitle);
         m_trackTable->setTracks(tracks);
-        updateStatusSelection(QString("%1 tracks%2").arg(tracks.size()).arg(thumbNote));
+        updateStatusSelection(QString("%1 tracks%2%3").arg(tracks.size()).arg(inboxNote, thumbNote));
     }
 }
 
 QVector<Track> MainWindow::queryTracksForAlbum(const Collection& active, const Album& album) const {
-    const RuleGroup rules = effectiveRules(active);
     const QString search = m_searchEdit ? m_searchEdit->text() : QString();
-    QVector<Track> tracks = !album.folderPath.isEmpty()
-        ? m_db.queryTracksInFolder(rules, search, album.folderPath)
-        : m_db.queryTracks(rules, search, SortOrder::AlbumArtistYear, album.album, album.albumArtist);
+    QVector<Track> tracks;
+    if (m_viewingInbox) {
+        const auto allInbox = m_db.queryInboxTracks(search);
+        for (const Track& t : allInbox) {
+            if (!album.folderPath.isEmpty()) {
+                const QString dirPath = QDir::cleanPath(QFileInfo(t.path).absolutePath());
+                if (dirPath.compare(album.folderPath, Qt::CaseInsensitive) == 0) {
+                    tracks.append(t);
+                }
+            } else {
+                const QString alb = t.album.isEmpty() ? "Unknown Album" : t.album;
+                const bool isComp = t.isCompilation || t.albumArtist.compare("Various Artists", Qt::CaseInsensitive) == 0;
+                const QString aa = isComp ? "Various Artists"
+                                 : (!t.albumArtist.isEmpty() ? t.albumArtist : (!t.artist.isEmpty() ? t.artist : "Unknown Artist"));
+                if (alb.compare(album.album, Qt::CaseInsensitive) == 0 &&
+                    aa.compare(album.albumArtist, Qt::CaseInsensitive) == 0) {
+                    tracks.append(t);
+                }
+            }
+        }
+    } else {
+        const RuleGroup rules = effectiveRules(active);
+        tracks = !album.folderPath.isEmpty()
+            ? m_db.queryTracksInFolder(rules, search, album.folderPath)
+            : m_db.queryTracks(rules, search, SortOrder::AlbumArtistYear, album.album, album.albumArtist);
+    }
 
     if (m_thumbBrowser && m_thumbBrowser->isVisible() && m_thumbBrowser->hasActiveFilter()) {
         QVector<Track> filtered;
@@ -6164,8 +6197,33 @@ void MainWindow::activateInbox() {
         m_trackTable->setInboxMode(true);
     }
     closeAlbumDrawer();
-    m_colBrowser->setVisible(false);
-    m_artZoomSlider->setVisible(false);
+
+    QSettings s("Honeycomb", "Honeycomb");
+    const int savedMode = s.value("ui/inbox/viewMode", static_cast<int>(ViewMode::AlbumCovers)).toInt();
+    const int savedSort = s.value("ui/inbox/sortOrder", static_cast<int>(SortOrder::RecentlyAdded)).toInt();
+    const int savedArtSize = qBound(100, s.value("ui/inbox/artworkSize", 200).toInt(), 360);
+    const bool savedGroupByFolder = s.value("ui/inbox/groupByFolder", false).toBool();
+
+    {
+        QSignalBlocker b1(m_viewModeCombo);
+        const int idx = m_viewModeCombo->findData(savedMode);
+        if (idx >= 0) m_viewModeCombo->setCurrentIndex(idx);
+    }
+    {
+        QSignalBlocker b2(m_sortCombo);
+        const int idx = m_sortCombo->findData(savedSort);
+        if (idx >= 0) m_sortCombo->setCurrentIndex(idx);
+    }
+    {
+        QSignalBlocker b3(m_artZoomSlider);
+        m_artZoomSlider->setValue(savedArtSize);
+    }
+    if (m_albumGrid) m_albumGrid->setArtworkSize(savedArtSize);
+    if (m_groupByFolderBtn) {
+        QSignalBlocker b4(m_groupByFolderBtn);
+        m_groupByFolderBtn->setChecked(savedGroupByFolder);
+    }
+    m_artZoomSlider->setVisible(static_cast<ViewMode>(savedMode) == ViewMode::AlbumCovers);
 
     for (int i = 0; i < m_sidebarList->count(); ++i) {
         auto* item = m_sidebarList->item(i);
@@ -6175,7 +6233,7 @@ void MainWindow::activateInbox() {
         }
     }
     updateCurrentTabTitle("Inbox");
-    refreshCurrentView(false);
+    refreshCurrentView(true);
 }
 
 void MainWindow::onScanFolderToInbox() {
