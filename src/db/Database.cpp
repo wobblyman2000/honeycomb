@@ -680,7 +680,7 @@ int Database::pruneMissingTracks(const QSet<QString>& seenPaths,
 
     QVector<int64_t> toDelete;
     sqlite3_stmt* selectStmt = nullptr;
-    if (sqlite3_prepare_v2(m_db, "SELECT id, path FROM tracks", -1, &selectStmt, nullptr) != SQLITE_OK) {
+    if (sqlite3_prepare_v2(m_db, "SELECT id, path FROM tracks WHERE is_inbox = 0", -1, &selectStmt, nullptr) != SQLITE_OK) {
         return 0;
     }
     while (sqlite3_step(selectStmt) == SQLITE_ROW) {
