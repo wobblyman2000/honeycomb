@@ -211,6 +211,31 @@ Track scanFile(const QFileInfo& fi, const QString& artCacheDir, QHash<QString, Q
     if (props.contains("MOOD") && !props["MOOD"].isEmpty()) {
         t.mood = QString::fromStdWString(props["MOOD"].front().toWString()).trimmed();
     }
+    const QString multiComposer = readMultiTag("COMPOSER");
+    if (!multiComposer.isEmpty()) t.composer = multiComposer;
+    for (const char* grpKey : {"GROUPING", "CONTENTGROUP", "TIT1"}) {
+        if (props.contains(grpKey) && !props[grpKey].isEmpty()) {
+            const QString val = QString::fromStdWString(props[grpKey].front().toWString()).trimmed();
+            if (!val.isEmpty()) {
+                t.grouping = val;
+                break;
+            }
+        }
+    }
+    if (ref.tag()) {
+        const QString cmt = QString::fromStdWString(ref.tag()->comment().toWString()).trimmed();
+        if (!cmt.isEmpty()) t.comment = cmt;
+    }
+    if (t.comment.isEmpty() && props.contains("COMMENT") && !props["COMMENT"].isEmpty()) {
+        t.comment = QString::fromStdWString(props["COMMENT"].front().toWString()).trimmed();
+    }
+    for (const char* pubKey : {"PUBLISHER", "LABEL", "ORGANIZATION", "TPUB"}) {
+        const QString val = readMultiTag(pubKey);
+        if (!val.isEmpty()) {
+            t.publisher = val;
+            break;
+        }
+    }
     for (const char* bpmKey : {"BPM", "TBPM"}) {
         if (props.contains(bpmKey) && !props[bpmKey].isEmpty()) {
             const int v = static_cast<int>(qRound(QString::fromStdWString(props[bpmKey].front().toWString()).trimmed().toDouble()));

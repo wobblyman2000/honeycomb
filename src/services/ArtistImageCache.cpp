@@ -12,6 +12,7 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QRegularExpression>
+#include <QStandardPaths>
 #include <QUrlQuery>
 
 namespace honeycomb {
@@ -427,6 +428,164 @@ void ArtistImageCache::finishRequest(const PendingReq& req, const QPixmap& px) {
     }
 
     pumpQueue();
+}
+
+void ArtistImageCache::requestArtistLogo(const QString& artistName) {
+    const QString primary = primaryArtistName(artistName);
+    if (primary.isEmpty() || primary.compare("Various Artists", Qt::CaseInsensitive) == 0 ||
+        primary.compare("Unknown Artist", Qt::CaseInsensitive) == 0) {
+        return;
+    }
+    const QString key = primary.toLower();
+    if (m_logoFailedSession.contains(key) || m_logoInFlight.contains(key)) return;
+
+    // Check if logo already exists on disk in AppDataLocation/artist_logos
+    QString safe = key;
+    safe.replace(QRegularExpression("[^a-z0-9]+"), "_");
+    safe.remove(QRegularExpression("^_+|_+$"));
+    if (safe.isEmpty()) safe = "unknown";
+    const QString logoDir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/artist_logos";
+    const QString existingPath = logoDir + "/" + safe + ".png";
+    if (QFileInfo::exists(existingPath)) {
+        QPixmap pm(existingPath);
+        if (!pm.isNull()) {
+            emit artistLogoReady(primary, pm);
+            return;
+        }
+    }
+
+    m_logoInFlight.insert(key);
+    m_logoQueue.enqueue(PendingReq{primary, key, false});
+    pumpLogoQueue();
+}
+
+void ArtistImageCache::fetchLogoBatch(const QStringList& artists) {
+    const QString logoDir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/artist_logos";
+    QDir().mkpath(logoDir);
+
+    QSet<QString> seen;
+    QStringList missing;
+    for (const QString& raw : artists) {
+        const QString primary = primaryArtistName(raw);
+        if (primary.isEmpty() || primary.compare("Various Artists", Qt::CaseInsensitive) == 0 ||
+            primary.compare("Unknown Artist", Qt::CaseInsensitive) == 0) {
+            continue;
+        }
+        const QString key = primary.toLower();
+        if (seen.contains(key) || m_logoInFlight.contains(key)) continue;
+        QString safe = key;
+        safe.replace(QRegularExpression("[^a-z0-9]+"), "_");
+        safe.remove(QRegularExpression("^_+|_+$"));
+        if (safe.isEmpty()) safe = "unknown";
+        if (QFileInfo::exists(logoDir + "/" + safe + ".png")) continue;
+        seen.insert(key);
+        missing.append(primary);
+    }
+
+    if (missing.isEmpty()) {
+        emit logoBatchFinished(0, 0);
+        return;
+    }
+
+    m_logoBatchTotal = missing.size();
+    m_logoBatchDone = 0;
+    m_logoBatchFetched = 0;
+    for (const QString& a : missing) {
+        const QString key = a.toLower();
+        m_logoFailedSession.remove(key);
+        m_logoInFlight.insert(key);
+        m_logoQueue.enqueue(PendingReq{a, key, true});
+    }
+    pumpLogoQueue();
+}
+
+void ArtistImageCache::pumpLogoQueue() {
+    static constexpr int kMaxConcurrent = 2;
+    while (m_activeLogoRequests < kMaxConcurrent && !m_logoQueue.isEmpty()) {
+        const PendingReq req = m_logoQueue.dequeue();
+        ++m_activeLogoRequests;
+        fetchLogoFromAudioDb(req);
+    }
+}
+
+void ArtistImageCache::fetchLogoFromAudioDb(const PendingReq& req) {
+    auto finishLogo = [this, req](const QPixmap& px) {
+        m_logoInFlight.remove(req.key);
+        if (m_activeLogoRequests > 0) --m_activeLogoRequests;
+        if (!px.isNull()) {
+            if (req.isBatch) ++m_logoBatchFetched;
+            emit artistLogoReady(req.artist, px);
+        } else {
+            m_logoFailedSession.insert(req.key);
+        }
+        if (req.isBatch && m_logoBatchTotal > 0) {
+            ++m_logoBatchDone;
+            emit logoBatchProgress(m_logoBatchDone, m_logoBatchTotal, req.artist);
+            if (m_logoBatchDone >= m_logoBatchTotal) {
+                const int fetched = m_logoBatchFetched;
+                const int total = m_logoBatchTotal;
+                m_logoBatchTotal = 0;
+                m_logoBatchDone = 0;
+                m_logoBatchFetched = 0;
+                emit logoBatchFinished(fetched, total);
+            }
+        }
+        pumpLogoQueue();
+    };
+
+    QUrl url("https://www.theaudiodb.com/api/v1/json/2/search.php");
+    QUrlQuery q;
+    q.addQueryItem("s", req.artist);
+    url.setQuery(q);
+
+    QNetworkRequest netReq(url);
+    netReq.setRawHeader("User-Agent", "Honeycomb/4.0.0");
+    netReq.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+    netReq.setTransferTimeout(9000);
+
+    QNetworkReply* reply = m_nam->get(netReq);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, req, finishLogo]() {
+        const QByteArray body = reply->readAll();
+        const auto err = reply->error();
+        reply->deleteLater();
+
+        QString logoUrl;
+        if (err == QNetworkReply::NoError) {
+            const QJsonArray arr = QJsonDocument::fromJson(body).object().value("artists").toArray();
+            if (!arr.isEmpty()) {
+                const QJsonObject obj = arr.first().toObject();
+                logoUrl = obj.value("strArtistLogo").toString().trimmed();
+                if (logoUrl.isEmpty()) logoUrl = obj.value("strArtistClearart").toString().trimmed();
+            }
+        }
+        if (logoUrl.isEmpty()) {
+            finishLogo(QPixmap());
+            return;
+        }
+
+        QNetworkRequest imgReq{QUrl(logoUrl)};
+        imgReq.setRawHeader("User-Agent", "Honeycomb/4.0.0");
+        imgReq.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+        imgReq.setTransferTimeout(10000);
+        QNetworkReply* imgReply = m_nam->get(imgReq);
+        connect(imgReply, &QNetworkReply::finished, this, [imgReply, req, finishLogo]() {
+            const QByteArray data = imgReply->readAll();
+            const auto iErr = imgReply->error();
+            imgReply->deleteLater();
+
+            QPixmap pm;
+            if (iErr == QNetworkReply::NoError && !data.isEmpty() && pm.loadFromData(data)) {
+                QString safe = req.key;
+                safe.replace(QRegularExpression("[^a-z0-9]+"), "_");
+                safe.remove(QRegularExpression("^_+|_+$"));
+                if (safe.isEmpty()) safe = "unknown";
+                const QString logoDir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/artist_logos";
+                QDir().mkpath(logoDir);
+                pm.save(logoDir + "/" + safe + ".png", "PNG");
+            }
+            finishLogo(pm);
+        });
+    });
 }
 
 } // namespace honeycomb

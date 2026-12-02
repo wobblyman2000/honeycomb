@@ -86,7 +86,7 @@ void AudioEngine::applyMpvVolume(double vol) {
     mpv_set_property_async(m_mpv, 0, "volume", MPV_FORMAT_DOUBLE, &v);
 }
 
-void AudioEngine::playFile(const QString& path) {
+void AudioEngine::playFile(const QString& path, double startSec, double stopSec) {
     if (!m_mpv) return;
     const bool wasPlaying = (m_state == State::Playing);
     m_durationSec = 0.0;
@@ -95,6 +95,9 @@ void AudioEngine::playFile(const QString& path) {
     m_isCueTrack = false;
     m_cueStartSec = 0.0;
     m_cueEndSec = 0.0;
+    m_trimStopSec = qMax(0.0, stopSec);
+    m_trimEndTriggered = false;
+    m_preloadedPath.clear();
     m_fadeInTimer->stop();
 
     // True dual-deck overlapping crossfade: keep outgoing track playing on m_fadeOutMpv while ramping down
@@ -139,9 +142,10 @@ void AudioEngine::playFile(const QString& path) {
         applyMpvVolume(m_userVolume);
     }
 
+    const double effectiveStart = m_isCueTrack ? m_cueStartSec : qMax(0.0, startSec);
     const QByteArray p = realPath.toUtf8();
-    if (m_isCueTrack && m_cueStartSec > 0.0) {
-        const QByteArray startOpt = QString("start=%1").arg(m_cueStartSec, 0, 'f', 3).toUtf8();
+    if (effectiveStart > 0.0) {
+        const QByteArray startOpt = QString("start=%1").arg(effectiveStart, 0, 'f', 3).toUtf8();
         const char* cmd[] = {"loadfile", p.constData(), "replace", "-1", startOpt.constData(), nullptr};
         mpv_command_async(m_mpv, 0, cmd);
     } else {
@@ -156,6 +160,25 @@ void AudioEngine::playFile(const QString& path) {
         m_durationSec = m_cueEndSec - m_cueStartSec;
         emit durationChanged(m_durationSec);
     }
+}
+
+void AudioEngine::preloadNextFile(const QString& path) {
+    if (!m_mpv) return;
+    clearPreloadedNext();
+    if (path.isEmpty() || m_crossfadeSec > 0 || m_isCueTrack || m_trimStopSec > 0.0) return;
+    if (path.contains("#cue=")) return;
+
+    const QByteArray p = path.toUtf8();
+    const char* cmd[] = {"loadfile", p.constData(), "append", nullptr};
+    mpv_command_async(m_mpv, 0, cmd);
+    m_preloadedPath = path;
+}
+
+void AudioEngine::clearPreloadedNext() {
+    m_preloadedPath.clear();
+    if (!m_mpv) return;
+    const char* cmd[] = {"playlist-clear", nullptr};
+    mpv_command_async(m_mpv, 0, cmd);
 }
 
 void AudioEngine::togglePause() {
@@ -310,6 +333,11 @@ void AudioEngine::processMpvEvents() {
                     emit trackFinished();
                     break;
                 }
+                if (!m_isCueTrack && m_trimStopSec > 0.0 && rawPos >= m_trimStopSec - 0.08 && !m_trimEndTriggered) {
+                    m_trimEndTriggered = true;
+                    emit trackFinished();
+                    break;
+                }
                 const double pos = m_isCueTrack ? qMax(0.0, rawPos - m_cueStartSec) : rawPos;
                 emit positionChanged(pos);
 
@@ -348,7 +376,13 @@ void AudioEngine::processMpvEvents() {
         case MPV_EVENT_END_FILE: {
             auto* ef = static_cast<mpv_event_end_file*>(ev->data);
             if (ef && ef->reason == MPV_END_FILE_REASON_EOF) {
-                if (!m_crossfadeTriggered && !m_cueEndTriggered) {
+                if (!m_preloadedPath.isEmpty()) {
+                    m_preloadedPath.clear();
+                    m_durationSec = 0.0;
+                    m_trimStopSec = 0.0;
+                    m_trimEndTriggered = false;
+                    emit gaplessTrackAdvanced();
+                } else if (!m_crossfadeTriggered && !m_cueEndTriggered && !m_trimEndTriggered) {
                     emit trackFinished();
                 }
             } else if (ef && ef->reason == MPV_END_FILE_REASON_ERROR) {

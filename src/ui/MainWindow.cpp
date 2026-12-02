@@ -305,8 +305,42 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
         if (!m_castingActive) onState(st);
     });
     connect(m_audio, &AudioEngine::trackFinished, this, [this, onTrackDone]() {
-        if (!m_castingActive) onTrackDone();
+        if (m_castingActive) return;
+        if (m_stopAfterCurrent) {
+            m_stopAfterCurrent = false;
+            if (m_stopAfterBtn) {
+                m_stopAfterBtn->blockSignals(true);
+                m_stopAfterBtn->setChecked(false);
+                m_stopAfterBtn->blockSignals(false);
+            }
+            if (m_actStopAfterCurrent) {
+                m_actStopAfterCurrent->blockSignals(true);
+                m_actStopAfterCurrent->setChecked(false);
+                m_actStopAfterCurrent->blockSignals(false);
+            }
+            activeStop();
+            if (m_scanStatusLabel) m_scanStatusLabel->setText("Stopped after current track");
+            return;
+        }
+        onTrackDone();
     });
+    connect(m_audio, &AudioEngine::gaplessTrackAdvanced, this, [this]() {
+        if (!m_castingActive) onGaplessTrackAdvanced();
+    });
+    if (m_artistImageCache) {
+        connect(m_artistImageCache, &ArtistImageCache::logoBatchProgress, this, [this](int done, int total, const QString& artist) {
+            if (m_scanStatusLabel) {
+                m_scanStatusLabel->setText(QString("Downloading artist logos: %1/%2 (%3)...").arg(done).arg(total).arg(artist));
+            }
+        });
+        connect(m_artistImageCache, &ArtistImageCache::logoBatchFinished, this, [this](int fetched, int total) {
+            if (m_scanStatusLabel) {
+                m_scanStatusLabel->setText(
+                    total == 0 ? "All artists already have logos cached"
+                               : QString("Artist logos: downloaded %1 of %2 missing").arg(fetched).arg(total));
+            }
+        });
+    }
 
     // Google Cast signals
     connect(m_castDiscovery, &CastDiscovery::devicesUpdated, this, [this](const QVector<CastDevice>& devs) {
@@ -1086,8 +1120,10 @@ void MainWindow::setupUi() {
     connect(shuffleQBtn, &QPushButton::clicked, this, [this]() {
         const int start = (m_queueIndex >= 0 && m_queueIndex < m_queue.size()) ? (m_queueIndex + 1) : 0;
         if (m_queue.size() - start > 1) {
+            pushQueueUndoSnapshot();
             std::shuffle(m_queue.begin() + start, m_queue.end(), *QRandomGenerator::global());
             refreshQueueWidget();
+            preloadNextGaplessTrack();
         }
     });
 
@@ -1101,17 +1137,25 @@ void MainWindow::setupUi() {
     trimQBtn->setToolTip("Remove already-played tracks above current track");
     connect(trimQBtn, &QPushButton::clicked, this, [this]() {
         if (m_queueIndex > 0 && m_queueIndex < m_queue.size()) {
+            pushQueueUndoSnapshot();
             m_queue.remove(0, m_queueIndex);
             m_queueIndex = 0;
             refreshQueueWidget();
         }
     });
 
+    m_queueUndoBtn = new QPushButton("↩", queueTab);
+    m_queueUndoBtn->setFixedWidth(26);
+    m_queueUndoBtn->setEnabled(false);
+    m_queueUndoBtn->setToolTip("Undo last Queue change (Ctrl+Shift+Z)");
+    connect(m_queueUndoBtn, &QPushButton::clicked, this, &MainWindow::undoQueueChange);
+
     auto* clearQBtn = new QPushButton("Clear", queueTab);
     clearQBtn->setFlat(true);
     qHeaderRow->addWidget(m_autoDjBtn);
     qHeaderRow->addWidget(autoDjSettingsBtn);
     qHeaderRow->addStretch();
+    qHeaderRow->addWidget(m_queueUndoBtn);
     qHeaderRow->addWidget(shuffleQBtn);
     qHeaderRow->addWidget(saveQBtn);
     qHeaderRow->addWidget(trimQBtn);
@@ -1120,6 +1164,9 @@ void MainWindow::setupUi() {
 
     m_queueList = new QListWidget(queueTab);
     m_queueList->setContextMenuPolicy(Qt::CustomContextMenu);
+    m_queueList->setAcceptDrops(true);
+    m_queueList->viewport()->setAcceptDrops(true);
+    m_queueList->viewport()->installEventFilter(this);
     m_queueList->setDragDropMode(QAbstractItemView::InternalMove);
     m_queueList->setDefaultDropAction(Qt::MoveAction);
     connect(m_queueList->model(), &QAbstractItemModel::rowsMoved, this,
@@ -1648,11 +1695,31 @@ void MainWindow::setupUi() {
     auto* miniBtn = new QPushButton("Mini", transportBar);
     miniBtn->setToolTip("Compact Floating Mini Player");
 
+    m_stopAfterBtn = new QPushButton("⏹1", transportBar);
+    m_stopAfterBtn->setCheckable(true);
+    m_stopAfterBtn->setFixedWidth(32);
+    m_stopAfterBtn->setToolTip("Stop After Current Track (Ctrl+Shift+S)");
+    connect(m_stopAfterBtn, &QPushButton::toggled, this, [this](bool on) {
+        m_stopAfterCurrent = on;
+        if (m_actStopAfterCurrent) {
+            m_actStopAfterCurrent->blockSignals(true);
+            m_actStopAfterCurrent->setChecked(on);
+            m_actStopAfterCurrent->blockSignals(false);
+        }
+        if (on) {
+            m_audio->clearPreloadedNext();
+            if (m_scanStatusLabel) m_scanStatusLabel->setText("Will stop after current track");
+        } else {
+            preloadNextGaplessTrack();
+        }
+    });
+
     tLayout->addWidget(m_shuffleBtn);
     tLayout->addWidget(prevBtn);
     tLayout->addWidget(m_playPauseBtn);
     tLayout->addWidget(nextBtn);
     tLayout->addWidget(m_repeatBtn);
+    tLayout->addWidget(m_stopAfterBtn);
     tLayout->addWidget(m_abLoopBtn);
     tLayout->addWidget(m_transportTrackLabel);
     tLayout->addWidget(m_seekSlider, 1);
@@ -2969,7 +3036,19 @@ void MainWindow::refreshCurrentView(bool resetColumnBrowser) {
                             : m_db.queryAlbums(rules, search, sort);
         }
         const auto albums = filterAlbumsByAlpha(rawAlbums, alphaByAlbum);
-        m_albumGrid->setAlbums(albums);
+        QString groupMode;
+        if (m_showAlbumGroupHeaders) {
+            switch (sort) {
+            case SortOrder::YearDesc: groupMode = "decade"; break;
+            case SortOrder::AlbumTypeYear: groupMode = "type"; break;
+            case SortOrder::AlbumTitle:
+            case SortOrder::TrackTitle: groupMode = "album"; break;
+            case SortOrder::RecentlyAdded:
+            case SortOrder::RecentlyPlayed: groupMode = ""; break;
+            default: groupMode = "artist"; break;
+            }
+        }
+        m_albumGrid->setAlbums(albums, m_showAlbumGroupHeaders, groupMode);
         updateStatusSelection(QString("%1 %2%3").arg(albums.size()).arg(groupByFolder ? "folders" : "albums", thumbNote));
     } else if (mode == ViewMode::AlbumAndTracks) {
         m_viewStack->setCurrentWidget(m_albumTracks);
@@ -3215,8 +3294,31 @@ void MainWindow::closeAlbumDrawer() {
     m_albumDrawer->setVisible(false);
 }
 
+void MainWindow::pushQueueUndoSnapshot() {
+    if (m_queue.isEmpty()) return;
+    m_queueUndoStack.append({m_queue, m_queueIndex});
+    if (m_queueUndoStack.size() > 15) {
+        m_queueUndoStack.removeFirst();
+    }
+    if (m_queueUndoBtn) m_queueUndoBtn->setEnabled(true);
+}
+
+void MainWindow::undoQueueChange() {
+    if (m_queueUndoStack.isEmpty()) return;
+    const auto snap = m_queueUndoStack.takeLast();
+    if (m_queueUndoBtn) m_queueUndoBtn->setEnabled(!m_queueUndoStack.isEmpty());
+    m_queue = snap.first;
+    m_queueIndex = qBound(-1, snap.second, m_queue.size() - 1);
+    refreshQueueWidget();
+    preloadNextGaplessTrack();
+    if (m_scanStatusLabel) {
+        m_scanStatusLabel->setText(QString("Restored previous queue (%1 tracks)").arg(m_queue.size()));
+    }
+}
+
 void MainWindow::playQueue(const QVector<Track>& tracks, int startIndex) {
     if (tracks.isEmpty()) return;
+    pushQueueUndoSnapshot();
     m_queue = tracks;
     playTrackAtIndex(qBound(0, startIndex, m_queue.size() - 1));
 }
@@ -3477,7 +3579,7 @@ void MainWindow::playTrackAtIndex(int index) {
         if (!autoEq.isEmpty() && m_scanStatusLabel) {
             m_scanStatusLabel->setText(QString("Auto-EQ: %1").arg(autoEq));
         }
-        m_audio->playFile(t.path);
+        m_audio->playFile(t.path, t.startTimeSec, t.stopTimeSec);
         if (resumeSec > 5.0) {
             const QString targetPath = t.path;
             QTimer::singleShot(350, this, [this, resumeSec, targetPath]() {
@@ -3500,6 +3602,49 @@ void MainWindow::playTrackAtIndex(int index) {
         fillAutoDjQueue(false);
     }
     refreshQueueWidget();
+    preloadNextGaplessTrack();
+    if (m_mpris) m_mpris->setCurrentTrack(t);
+    if (m_trayIcon) m_trayIcon->setToolTip(QString("Honeycomb — %1 - %2").arg(t.title, t.artist));
+    if (m_trayNowPlayingAct) m_trayNowPlayingAct->setText(QString("▶ %1 — %2").arg(t.title, t.artist));
+}
+
+void MainWindow::preloadNextGaplessTrack() {
+    if (!m_audio || m_castingActive || m_stopAfterCurrent || m_shuffle || m_sleepAfterTrack) {
+        if (m_audio) m_audio->clearPreloadedNext();
+        return;
+    }
+    const int nextIdx = m_queueIndex + 1;
+    if (nextIdx >= 0 && nextIdx < m_queue.size()) {
+        const Track& nextT = m_queue[nextIdx];
+        if (nextT.startTimeSec <= 0.0 && nextT.stopTimeSec <= 0.0) {
+            m_audio->preloadNextFile(nextT.path);
+            return;
+        }
+    }
+    m_audio->clearPreloadedNext();
+}
+
+void MainWindow::onGaplessTrackAdvanced() {
+    const int nextIdx = m_queueIndex + 1;
+    if (nextIdx < 0 || nextIdx >= m_queue.size()) return;
+    m_queueIndex = nextIdx;
+    const Track& t = m_queue[m_queueIndex];
+    m_currentPosSec = 0.0;
+    m_lastResumeSavedSec = 0.0;
+    m_loopA = -1.0;
+    m_loopB = -1.0;
+    if (m_waveform) m_waveform->setLoopRange(-1.0, -1.0);
+
+    m_db.incrementPlayCount(t.path);
+    m_trackStartedEpoch = QDateTime::currentSecsSinceEpoch();
+    m_scrobbledCurrent = false;
+    if (m_scrobble) m_scrobble->sendNowPlaying(t);
+    if (m_explorerPage) m_explorerPage->onNowPlayingTrackChanged(t);
+    updateNowPlayingPanel(t);
+    notifyTrackChange(t);
+    if (m_autoDj) fillAutoDjQueue(false);
+    refreshQueueWidget();
+    preloadNextGaplessTrack();
     if (m_mpris) m_mpris->setCurrentTrack(t);
     if (m_trayIcon) m_trayIcon->setToolTip(QString("Honeycomb — %1 - %2").arg(t.title, t.artist));
     if (m_trayNowPlayingAct) m_trayNowPlayingAct->setText(QString("▶ %1 — %2").arg(t.title, t.artist));
@@ -4695,6 +4840,7 @@ void MainWindow::setupMenuBar() {
     fileMenu->addSeparator();
     connect(fileMenu->addAction("Backup Library & Settings..."), &QAction::triggered, this, &MainWindow::backupLibrary);
     connect(fileMenu->addAction("Restore Library from Backup..."), &QAction::triggered, this, &MainWindow::restoreLibrary);
+    connect(fileMenu->addAction("Export Library / Collection Report (HTML / CSV)..."), &QAction::triggered, this, &MainWindow::exportLibraryReport);
     fileMenu->addSeparator();
     connect(fileMenu->addAction("&Quit"), &QAction::triggered, this, [this]() {
         m_forceQuit = true;
@@ -4746,6 +4892,15 @@ void MainWindow::setupMenuBar() {
     connect(viewMenu->addAction("Toggle Thumbnail Browser"), &QAction::triggered, this, [this]() {
         if (m_thumbBrowserBtn) m_thumbBrowserBtn->toggle();
     });
+    m_showAlbumGroupHeaders = QSettings("Honeycomb", "Honeycomb").value("ui/showAlbumGroupHeaders", false).toBool();
+    QAction* groupHdrAct = viewMenu->addAction("Show Album Group Headers (A-Z / Decade / Type)");
+    groupHdrAct->setCheckable(true);
+    groupHdrAct->setChecked(m_showAlbumGroupHeaders);
+    connect(groupHdrAct, &QAction::toggled, this, [this](bool on) {
+        m_showAlbumGroupHeaders = on;
+        QSettings("Honeycomb", "Honeycomb").setValue("ui/showAlbumGroupHeaders", on);
+        refreshCurrentView(false);
+    });
     viewMenu->addSeparator();
     connect(viewMenu->addAction("Compact Player Mode"), &QAction::triggered, this, &MainWindow::toggleCompactPlayer);
     connect(viewMenu->addAction("Mini Player"), &QAction::triggered, this, &MainWindow::enterMiniPlayer);
@@ -4757,6 +4912,21 @@ void MainWindow::setupMenuBar() {
     connect(ctrlMenu->addAction("Previous Track"), &QAction::triggered, this, &MainWindow::playPrev);
     connect(ctrlMenu->addAction("Next Track"), &QAction::triggered, this, &MainWindow::playNext);
     connect(ctrlMenu->addAction("Stop"), &QAction::triggered, this, &MainWindow::activeStop);
+    m_actStopAfterCurrent = ctrlMenu->addAction("Stop After Current Track\tCtrl+Shift+S");
+    m_actStopAfterCurrent->setCheckable(true);
+    m_actStopAfterCurrent->setChecked(m_stopAfterCurrent);
+    connect(m_actStopAfterCurrent, &QAction::toggled, this, [this](bool on) {
+        if (m_stopAfterBtn) m_stopAfterBtn->setChecked(on);
+    });
+    auto* stopAfterSc = new QShortcut(QKeySequence("Ctrl+Shift+S"), this);
+    stopAfterSc->setContext(Qt::WindowShortcut);
+    connect(stopAfterSc, &QShortcut::activated, this, [this]() {
+        if (m_stopAfterBtn) m_stopAfterBtn->toggle();
+    });
+    connect(ctrlMenu->addAction("Undo Last Queue Change\tCtrl+Shift+Z"), &QAction::triggered, this, &MainWindow::undoQueueChange);
+    auto* undoQSc = new QShortcut(QKeySequence("Ctrl+Shift+Z"), this);
+    undoQSc->setContext(Qt::WindowShortcut);
+    connect(undoQSc, &QShortcut::activated, this, &MainWindow::undoQueueChange);
     ctrlMenu->addSeparator();
     connect(ctrlMenu->addAction("✨ Play More Like This (Current Track)"), &QAction::triggered, this, [this]() {
         if (m_queueIndex >= 0 && m_queueIndex < m_queue.size()) {
@@ -4782,6 +4952,13 @@ void MainWindow::setupMenuBar() {
         artists.append(m_db.distinctValuesForField(FilterField::Artist));
         if (m_scanStatusLabel) m_scanStatusLabel->setText("Checking missing artist pictures...");
         m_artistImageCache->fetchBatch(artists);
+    });
+    connect(toolsMenu->addAction("Batch Download Missing Artist Logos (TheAudioDB)..."), &QAction::triggered, this, [this]() {
+        if (!m_artistImageCache) return;
+        QStringList artists = m_db.distinctValuesForField(FilterField::AlbumArtist);
+        artists.append(m_db.distinctValuesForField(FilterField::Artist));
+        if (m_scanStatusLabel) m_scanStatusLabel->setText("Checking missing artist logos...");
+        m_artistImageCache->fetchLogoBatch(artists);
     });
     connect(toolsMenu->addAction("Identify Tracks (AcoustID Fingerprint)..."), &QAction::triggered, this, [this]() { openAcoustIdDialog(); });
     connect(toolsMenu->addAction("Analyze BPM (Tempo)..."), &QAction::triggered, this, [this]() { openBpmAnalyzer(); });
@@ -6558,7 +6735,154 @@ void MainWindow::dropEvent(QDropEvent* event) {
     event->acceptProposedAction();
 }
 
+void MainWindow::exportLibraryReport() {
+    Collection active;
+    for (const auto& c : m_collections) {
+        if (c.id == m_activeCollectionId) {
+            active = c;
+            break;
+        }
+    }
+    const QString reportName = active.name.isEmpty() ? QString("Honeycomb Library") : active.name;
+    const QString defName = QString("honeycomb-catalog-%1.html")
+                                .arg(QDateTime::currentDateTime().toString("yyyyMMdd"));
+    QString selectedFilter;
+    const QString dest = QFileDialog::getSaveFileName(
+        this, "Export Library / Collection Report",
+        QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation) + "/" + defName,
+        "HTML Album Catalog (*.html);;CSV Track Spreadsheet (*.csv)", &selectedFilter);
+    if (dest.isEmpty()) return;
+
+    const auto rules = effectiveRules(active);
+    const QString search = m_searchEdit ? m_searchEdit->text().trimmed() : QString();
+    const auto sort = static_cast<SortOrder>(m_sortCombo ? m_sortCombo->currentData().toInt() : 0);
+    const QVector<Track> tracks = m_db.queryTracks(rules, search, sort);
+    const QVector<Album> albums = m_db.queryAlbums(rules, search, sort);
+
+    QFile outFile(dest);
+    if (!outFile.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
+        QMessageBox::warning(this, "Export Failed", "Could not open destination file for writing.");
+        return;
+    }
+    QTextStream out(&outFile);
+
+    const bool isCsv = dest.endsWith(".csv", Qt::CaseInsensitive) || selectedFilter.contains("CSV", Qt::CaseInsensitive);
+    if (isCsv) {
+        auto csvEsc = [](QString s) {
+            s.replace('"', "\"\"");
+            return QString("\"%1\"").arg(s);
+        };
+        out << "Album Artist,Album,Year,Disc,Track,Title,Artist,Genre,Album Type,Composer,Publisher,Format,Bitrate,Rating,Plays,Path\n";
+        for (const Track& t : tracks) {
+            out << csvEsc(t.albumArtist) << ","
+                << csvEsc(t.album) << ","
+                << (t.year > 0 ? QString::number(t.year) : "") << ","
+                << t.discNumber << ","
+                << t.trackNumber << ","
+                << csvEsc(t.title) << ","
+                << csvEsc(t.artist) << ","
+                << csvEsc(t.genre) << ","
+                << csvEsc(t.albumType) << ","
+                << csvEsc(t.composer) << ","
+                << csvEsc(t.publisher) << ","
+                << csvEsc(t.format) << ","
+                << t.bitrate << ","
+                << QString::number(t.rating / 2.0, 'f', 1) << ","
+                << t.playCount << ","
+                << csvEsc(t.path) << "\n";
+        }
+    } else {
+        out << "<!DOCTYPE html><html><head><meta charset=\"utf-8\">"
+            << "<title>" << reportName.toHtmlEscaped() << " — Honeycomb Catalog</title>"
+            << "<style>"
+            << "body{font-family:system-ui,-apple-system,sans-serif;background:#121318;color:#e8eaf0;margin:28px;}"
+            << "h1{color:#f5a623;margin-bottom:4px;} .meta{color:#8c92a4;margin-bottom:18px;}"
+            << "input{background:#1c1e26;color:#e8eaf0;border:1px solid #323646;padding:8px 12px;border-radius:6px;width:320px;margin-bottom:18px;}"
+            << "table{width:100%;border-collapse:collapse;font-size:13px;}"
+            << "th{text-align:left;padding:10px;border-bottom:2px solid #f5a623;color:#f5a623;}"
+            << "td{padding:8px 10px;border-bottom:1px solid #242733;}"
+            << "tr:hover{background:#1b1d26;}"
+            << "</style></head><body>"
+            << "<h1>" << reportName.toHtmlEscaped() << "</h1>"
+            << "<div class=\"meta\">" << albums.size() << " albums &bull; " << tracks.size()
+            << " tracks &bull; Exported " << QDateTime::currentDateTime().toString("yyyy-MM-dd HH:mm") << "</div>"
+            << "<input id=\"q\" placeholder=\"Filter albums, artists, types...\" oninput=\"flt()\">"
+            << "<table id=\"tbl\"><thead><tr><th>Album Artist</th><th>Album</th><th>Year</th><th>Type</th><th>Tracks</th><th>Duration</th></tr></thead><tbody>\n";
+        for (const Album& a : albums) {
+            const qint64 mins = a.totalDurationMs / 60000;
+            const qint64 secs = (a.totalDurationMs / 1000) % 60;
+            out << "<tr><td>" << a.albumArtist.toHtmlEscaped()
+                << "</td><td>" << a.album.toHtmlEscaped()
+                << "</td><td>" << (a.year > 0 ? QString::number(a.year) : "-")
+                << "</td><td>" << (a.albumType.isEmpty() ? "Studio" : a.albumType.toHtmlEscaped())
+                << "</td><td>" << a.trackCount
+                << "</td><td>" << QString("%1:%2").arg(mins).arg(secs, 2, 10, QChar('0'))
+                << "</td></tr>\n";
+        }
+        out << "</tbody></table><script>"
+            << "function flt(){var v=document.getElementById('q').value.toLowerCase();"
+            << "document.querySelectorAll('#tbl tbody tr').forEach(function(r){"
+            << "r.style.display=r.textContent.toLowerCase().indexOf(v)>=0?'':'none';});}"
+            << "</script></body></html>\n";
+    }
+    outFile.close();
+    QMessageBox::information(
+        this, "Export Complete",
+        QString("Exported %1 album(s) / %2 track(s) to:\n%3").arg(albums.size()).arg(tracks.size()).arg(dest));
+}
+
 bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
+    auto tracksFromMime = [this](const QMimeData* mime) -> QVector<Track> {
+        QVector<Track> out;
+        if (!mime) return out;
+        if (mime->hasFormat("application/x-honeycomb-tracks")) {
+            const QString raw = QString::fromUtf8(mime->data("application/x-honeycomb-tracks"));
+            const QStringList paths = raw.split('\n', Qt::SkipEmptyParts);
+            if (!paths.isEmpty()) out = m_db.queryTracksByPaths(paths);
+        } else if (mime->hasFormat("application/x-honeycomb-albums")) {
+            const QJsonArray arr = QJsonDocument::fromJson(mime->data("application/x-honeycomb-albums")).array();
+            Collection active;
+            for (const auto& c : m_collections) {
+                if (c.id == m_activeCollectionId) { active = c; break; }
+            }
+            for (const QJsonValue& v : arr) {
+                const QJsonObject o = v.toObject();
+                Album a;
+                a.album = o.value("album").toString();
+                a.albumArtist = o.value("albumArtist").toString();
+                a.isCompilation = o.value("isCompilation").toBool();
+                a.folderPath = o.value("folderPath").toString();
+                out.append(queryTracksForAlbum(active, a));
+            }
+        }
+        return out;
+    };
+
+    if (m_queueList && watched == m_queueList->viewport()) {
+        if (event->type() == QEvent::DragEnter || event->type() == QEvent::DragMove) {
+            auto* de = static_cast<QDragMoveEvent*>(event);
+            if (de->mimeData() && (de->mimeData()->hasFormat("application/x-honeycomb-tracks") ||
+                                   de->mimeData()->hasFormat("application/x-honeycomb-albums"))) {
+                de->acceptProposedAction();
+                return true;
+            }
+        } else if (event->type() == QEvent::Drop) {
+            auto* de = static_cast<QDropEvent*>(event);
+            if (de->mimeData() && (de->mimeData()->hasFormat("application/x-honeycomb-tracks") ||
+                                   de->mimeData()->hasFormat("application/x-honeycomb-albums"))) {
+                const QVector<Track> dropped = tracksFromMime(de->mimeData());
+                if (!dropped.isEmpty()) {
+                    pushQueueUndoSnapshot();
+                    for (const Track& t : dropped) enqueueTrack(t);
+                    preloadNextGaplessTrack();
+                    updateStatusSelection(QString("Queued %1 track(s)").arg(dropped.size()));
+                }
+                de->acceptProposedAction();
+                return true;
+            }
+        }
+    }
+
     if (m_sidebarList && watched == m_sidebarList->viewport()) {
         if (event->type() == QEvent::MouseButtonPress) {
             auto* me = static_cast<QMouseEvent*>(event);
@@ -6590,7 +6914,8 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
             }
         } else if (event->type() == QEvent::DragEnter || event->type() == QEvent::DragMove) {
             auto* de = static_cast<QDragMoveEvent*>(event);
-            if (de->mimeData() && de->mimeData()->hasFormat("application/x-honeycomb-tracks")) {
+            if (de->mimeData() && (de->mimeData()->hasFormat("application/x-honeycomb-tracks") ||
+                                   de->mimeData()->hasFormat("application/x-honeycomb-albums"))) {
                 QListWidgetItem* item = m_sidebarList->itemAt(de->position().toPoint());
                 if (item && item->data(Qt::UserRole + 1).toBool()) {
                     de->acceptProposedAction();
@@ -6608,12 +6933,18 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
             }
         } else if (event->type() == QEvent::Drop) {
             auto* de = static_cast<QDropEvent*>(event);
-            if (de->mimeData() && de->mimeData()->hasFormat("application/x-honeycomb-tracks")) {
+            if (de->mimeData() && (de->mimeData()->hasFormat("application/x-honeycomb-tracks") ||
+                                   de->mimeData()->hasFormat("application/x-honeycomb-albums"))) {
                 QListWidgetItem* item = m_sidebarList->itemAt(de->position().toPoint());
                 if (item && item->data(Qt::UserRole + 1).toBool()) {
                     const QString plId = item->data(Qt::UserRole).toString();
-                    const QString raw = QString::fromUtf8(de->mimeData()->data("application/x-honeycomb-tracks"));
-                    const QStringList paths = raw.split('\n', Qt::SkipEmptyParts);
+                    QStringList paths;
+                    if (de->mimeData()->hasFormat("application/x-honeycomb-tracks")) {
+                        const QString raw = QString::fromUtf8(de->mimeData()->data("application/x-honeycomb-tracks"));
+                        paths = raw.split('\n', Qt::SkipEmptyParts);
+                    } else {
+                        for (const Track& t : tracksFromMime(de->mimeData())) paths.append(t.path);
+                    }
                     if (!paths.isEmpty()) {
                         m_db.addTracksToPlaylist(plId, paths);
                         loadCollectionsSidebar();

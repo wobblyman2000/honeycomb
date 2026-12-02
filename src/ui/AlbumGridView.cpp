@@ -5,48 +5,100 @@
 #include <QDesktopServices>
 #include <QFileInfo>
 #include <QInputDialog>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QMenu>
+#include <QMimeData>
 #include <QPainter>
 #include <QPainterPath>
+#include <QResizeEvent>
 #include <QUrl>
 #include <QWheelEvent>
 
 namespace honeycomb {
 
+namespace {
+
+QString groupHeaderForAlbum(const Album& a, const QString& mode) {
+    if (mode == "decade") {
+        if (a.year >= 1900) return QString("%1s").arg((a.year / 10) * 10);
+        return "Unknown Year";
+    }
+    if (mode == "type") {
+        if (a.albumType.trimmed().isEmpty()) return a.isCompilation ? "Compilation" : "Studio";
+        return a.albumType.split(';', Qt::SkipEmptyParts).value(0).trimmed();
+    }
+    const QString src = (mode == "album") ? stripLeadingArticle(a.album) : stripLeadingArticle(a.albumArtist);
+    if (src.isEmpty()) return "#";
+    const QChar c = src.at(0).toUpper();
+    return c.isLetter() ? QString(c) : QStringLiteral("#");
+}
+
+} // namespace
+
 AlbumGridModel::AlbumGridModel(ArtCache* artCache, QObject* parent)
     : QAbstractListModel(parent), m_artCache(artCache) {
     connect(m_artCache, &ArtCache::artworkLoaded, this, [this](const QString&, int) {
-        if (!m_albums.isEmpty()) {
-            emit dataChanged(index(0, 0), index(m_albums.size() - 1, 0), {Qt::DecorationRole});
+        if (!m_items.isEmpty()) {
+            emit dataChanged(index(0, 0), index(m_items.size() - 1, 0), {Qt::DecorationRole});
         }
     });
 }
 
-void AlbumGridModel::setAlbums(const QVector<Album>& albums) {
+void AlbumGridModel::setAlbums(const QVector<Album>& albums, bool showHeaders, const QString& groupMode) {
     beginResetModel();
-    m_albums = albums;
+    m_items.clear();
+    m_items.reserve(albums.size() + (showHeaders ? 32 : 0));
+    QString lastHeader;
+    for (const Album& a : albums) {
+        if (showHeaders && !groupMode.isEmpty()) {
+            const QString hdr = groupHeaderForAlbum(a, groupMode);
+            if (hdr.compare(lastHeader, Qt::CaseInsensitive) != 0) {
+                lastHeader = hdr;
+                GridItem h;
+                h.isHeader = true;
+                h.headerText = hdr;
+                m_items.append(h);
+            }
+        }
+        GridItem item;
+        item.isHeader = false;
+        item.album = a;
+        m_items.append(item);
+    }
     endResetModel();
 }
 
 const Album* AlbumGridModel::albumAt(int row) const {
-    if (row < 0 || row >= m_albums.size()) return nullptr;
-    return &m_albums[row];
+    if (row < 0 || row >= m_items.size() || m_items[row].isHeader) return nullptr;
+    return &m_items[row].album;
+}
+
+bool AlbumGridModel::isHeaderAt(int row) const {
+    return row >= 0 && row < m_items.size() && m_items[row].isHeader;
 }
 
 void AlbumGridModel::setArtworkSize(int sizePx) {
     m_artSize = sizePx;
-    if (!m_albums.isEmpty()) {
-        emit dataChanged(index(0, 0), index(m_albums.size() - 1, 0));
+    if (!m_items.isEmpty()) {
+        emit dataChanged(index(0, 0), index(m_items.size() - 1, 0));
     }
 }
 
 int AlbumGridModel::rowCount(const QModelIndex& parent) const {
-    return parent.isValid() ? 0 : m_albums.size();
+    return parent.isValid() ? 0 : m_items.size();
 }
 
 QVariant AlbumGridModel::data(const QModelIndex& index, int role) const {
-    if (!index.isValid() || index.row() < 0 || index.row() >= m_albums.size()) return {};
-    const Album& a = m_albums[index.row()];
+    if (!index.isValid() || index.row() < 0 || index.row() >= m_items.size()) return {};
+    const GridItem& item = m_items[index.row()];
+    if (role == IsHeaderRole) return item.isHeader;
+    if (role == HeaderTextRole) return item.headerText;
+    if (item.isHeader) {
+        return (role == Qt::DisplayRole) ? QVariant(item.headerText) : QVariant();
+    }
+    const Album& a = item.album;
     switch (role) {
     case Qt::DisplayRole:
     case AlbumTitleRole: return a.album;
@@ -74,6 +126,36 @@ QVariant AlbumGridModel::data(const QModelIndex& index, int role) const {
     }
 }
 
+Qt::ItemFlags AlbumGridModel::flags(const QModelIndex& index) const {
+    if (!index.isValid() || index.row() < 0 || index.row() >= m_items.size()) return Qt::NoItemFlags;
+    if (m_items[index.row()].isHeader) return Qt::ItemIsEnabled;
+    return Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsDragEnabled;
+}
+
+QStringList AlbumGridModel::mimeTypes() const {
+    return {"application/x-honeycomb-albums"};
+}
+
+QMimeData* AlbumGridModel::mimeData(const QModelIndexList& indexes) const {
+    auto* mime = new QMimeData();
+    QJsonArray arr;
+    QSet<int> seenRows;
+    for (const QModelIndex& idx : indexes) {
+        if (!idx.isValid() || seenRows.contains(idx.row())) continue;
+        seenRows.insert(idx.row());
+        const Album* a = albumAt(idx.row());
+        if (!a) continue;
+        QJsonObject obj;
+        obj["album"] = a->album;
+        obj["albumArtist"] = a->albumArtist;
+        obj["isCompilation"] = a->isCompilation;
+        obj["folderPath"] = a->folderPath;
+        arr.append(obj);
+    }
+    mime->setData("application/x-honeycomb-albums", QJsonDocument(arr).toJson(QJsonDocument::Compact));
+    return mime;
+}
+
 namespace {
 bool g_squareAlbumCovers = true;
 }
@@ -86,10 +168,14 @@ bool AlbumGridView::squareCovers() {
     return g_squareAlbumCovers;
 }
 
-AlbumGridDelegate::AlbumGridDelegate(ArtCache* artCache, int* artSizePtr, QObject* parent)
-    : QStyledItemDelegate(parent), m_artCache(artCache), m_artSizePtr(artSizePtr) {}
+AlbumGridDelegate::AlbumGridDelegate(ArtCache* artCache, int* artSizePtr, QListView* view, QObject* parent)
+    : QStyledItemDelegate(parent), m_artCache(artCache), m_artSizePtr(artSizePtr), m_view(view) {}
 
-QSize AlbumGridDelegate::sizeHint(const QStyleOptionViewItem&, const QModelIndex&) const {
+QSize AlbumGridDelegate::sizeHint(const QStyleOptionViewItem&, const QModelIndex& index) const {
+    if (index.data(AlbumGridModel::IsHeaderRole).toBool()) {
+        const int vpW = (m_view && m_view->viewport()) ? qMax(300, m_view->viewport()->width() - 24) : 800;
+        return QSize(vpW, 34);
+    }
     const int art = *m_artSizePtr;
     return QSize(art + 20, art + 58);
 }
@@ -98,6 +184,23 @@ void AlbumGridDelegate::paint(QPainter* painter, const QStyleOptionViewItem& opt
     painter->save();
     painter->setRenderHint(QPainter::Antialiasing);
     painter->setRenderHint(QPainter::SmoothPixmapTransform);
+
+    if (index.data(AlbumGridModel::IsHeaderRole).toBool()) {
+        const QString hdr = index.data(AlbumGridModel::HeaderTextRole).toString();
+        const QRect r = option.rect.adjusted(4, 6, -4, -2);
+        QFont f = option.font;
+        f.setBold(true);
+        f.setPointSizeF(f.pointSizeF() * 1.05);
+        painter->setFont(f);
+        painter->setPen(QColor("#f5a623"));
+        const int textW = QFontMetrics(f).horizontalAdvance(hdr);
+        painter->drawText(r, Qt::AlignLeft | Qt::AlignVCenter, hdr);
+        painter->setPen(QPen(QColor(245, 166, 35, 70), 1));
+        const int lineY = r.center().y();
+        painter->drawLine(r.left() + textW + 12, lineY, r.right(), lineY);
+        painter->restore();
+        return;
+    }
 
     const int artSize = *m_artSizePtr;
     const QRect cardRect = option.rect.adjusted(4, 4, -4, -4);
@@ -223,7 +326,7 @@ AlbumGridView::AlbumGridView(ArtCache* artCache, QWidget* parent)
     : QListView(parent), m_artCache(artCache) {
     m_model = new AlbumGridModel(artCache, this);
     setModel(m_model);
-    setItemDelegate(new AlbumGridDelegate(artCache, &m_artSize, this));
+    setItemDelegate(new AlbumGridDelegate(artCache, &m_artSize, this, this));
 
     setViewMode(QListView::IconMode);
     setResizeMode(QListView::Adjust);
@@ -232,6 +335,8 @@ AlbumGridView::AlbumGridView(ArtCache* artCache, QWidget* parent)
     setMouseTracking(true);
     setSpacing(8);
     setSelectionMode(QAbstractItemView::ExtendedSelection);
+    setDragEnabled(true);
+    setDragDropMode(QAbstractItemView::DragOnly);
     setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
 
     connect(this, &QListView::clicked, this, [this](const QModelIndex& idx) {
@@ -275,8 +380,17 @@ QVector<Album> AlbumGridView::selectedAlbums() const {
     return out;
 }
 
-void AlbumGridView::setAlbums(const QVector<Album>& albums) {
-    m_model->setAlbums(albums);
+void AlbumGridView::setAlbums(const QVector<Album>& albums, bool showHeaders, const QString& groupMode) {
+    m_showHeaders = showHeaders && !groupMode.isEmpty();
+    setUniformItemSizes(!m_showHeaders);
+    m_model->setAlbums(albums, m_showHeaders, groupMode);
+}
+
+void AlbumGridView::resizeEvent(QResizeEvent* event) {
+    QListView::resizeEvent(event);
+    if (m_showHeaders) {
+        scheduleDelayedItemsLayout();
+    }
 }
 
 void AlbumGridView::setArtworkSize(int sizePx) {

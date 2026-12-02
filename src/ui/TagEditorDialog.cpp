@@ -165,9 +165,11 @@ bool writeTrackTagsToFile(const Track& t) {
     setOrErase("DISCSUBTITLE", t.discSubtitle);
     setOrErase("MOOD", t.mood);
     setOrErase("BPM", t.bpm > 0 ? QString::number(t.bpm) : QString());
+    setOrErase("GROUPING", t.grouping);
+    setOrErase("COMMENT", t.comment);
     setOrErase("COMPILATION", t.isCompilation ? QString("1") : QString());
 
-    // MusicBee-style multi-value Artist, Album Artist, Genre & Album Type support: split on ';' and write true multi-value frames
+    // MusicBee-style multi-value Artist, Album Artist, Genre, Composer, Publisher & Album Type support
     auto setMultiValue = [&](const char* key, const QString& raw) {
         TagLib::StringList list;
         for (const QString& part : raw.split(';', Qt::SkipEmptyParts)) {
@@ -180,6 +182,8 @@ bool writeTrackTagsToFile(const Track& t) {
     setMultiValue("ARTIST", t.artist);
     setMultiValue("ALBUMARTIST", t.albumArtist);
     setMultiValue("GENRE", t.genre);
+    setMultiValue("COMPOSER", t.composer);
+    setMultiValue("PUBLISHER", t.publisher);
     setMultiValue("RELEASETYPE", t.albumType);
     if (t.albumType.trimmed().isEmpty()) {
         props.erase("ALBUMTYPE");
@@ -473,10 +477,11 @@ TagEditorDialog::TagEditorDialog(const QVector<Track>& tracks,
         botLay->addLayout(toolBar);
 
         m_trackTable = new QTableWidget(bottomPane);
-        m_trackTable->setColumnCount(13);
+        m_trackTable->setColumnCount(19);
         m_trackTable->setHorizontalHeaderLabels({
             "Disc", "#", "Title", "Artist", "Album", "Album Artist",
-            "Genre", "Year", "Disc Subtitle", "Album Type", "Mood", "BPM", "Filename"
+            "Genre", "Year", "Disc Subtitle", "Album Type", "Mood", "BPM",
+            "Composer", "Publisher", "Grouping", "Comment", "Start (s)", "Stop (s)", "Filename"
         });
         m_trackTable->setAlternatingRowColors(true);
         m_trackTable->setSelectionBehavior(QAbstractItemView::SelectRows);
@@ -486,17 +491,23 @@ TagEditorDialog::TagEditorDialog(const QVector<Track>& tracks,
         m_trackTable->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
         m_trackTable->setColumnWidth(0, 44);
         m_trackTable->setColumnWidth(1, 44);
-        m_trackTable->setColumnWidth(2, 220);
-        m_trackTable->setColumnWidth(3, 150);
-        m_trackTable->setColumnWidth(4, 170);
+        m_trackTable->setColumnWidth(2, 210);
+        m_trackTable->setColumnWidth(3, 145);
+        m_trackTable->setColumnWidth(4, 165);
         m_trackTable->setColumnWidth(5, 130);
-        m_trackTable->setColumnWidth(6, 110);
-        m_trackTable->setColumnWidth(7, 56);
-        m_trackTable->setColumnWidth(8, 140);
-        m_trackTable->setColumnWidth(9, 110);
-        m_trackTable->setColumnWidth(10, 85);
-        m_trackTable->setColumnWidth(11, 52);
-        m_trackTable->setColumnWidth(12, 180);
+        m_trackTable->setColumnWidth(6, 105);
+        m_trackTable->setColumnWidth(7, 54);
+        m_trackTable->setColumnWidth(8, 130);
+        m_trackTable->setColumnWidth(9, 105);
+        m_trackTable->setColumnWidth(10, 80);
+        m_trackTable->setColumnWidth(11, 50);
+        m_trackTable->setColumnWidth(12, 130);
+        m_trackTable->setColumnWidth(13, 120);
+        m_trackTable->setColumnWidth(14, 110);
+        m_trackTable->setColumnWidth(15, 140);
+        m_trackTable->setColumnWidth(16, 62);
+        m_trackTable->setColumnWidth(17, 62);
+        m_trackTable->setColumnWidth(18, 175);
 
         populateTrackTable();
         botLay->addWidget(m_trackTable, 1);
@@ -606,12 +617,18 @@ void TagEditorDialog::populateTrackTable() {
         m_trackTable->setItem(i, 9, new QTableWidgetItem(t.albumType));
         m_trackTable->setItem(i, 10, new QTableWidgetItem(t.mood));
         m_trackTable->setItem(i, 11, new QTableWidgetItem(t.bpm > 0 ? QString::number(t.bpm) : QString()));
+        m_trackTable->setItem(i, 12, new QTableWidgetItem(t.composer));
+        m_trackTable->setItem(i, 13, new QTableWidgetItem(t.publisher));
+        m_trackTable->setItem(i, 14, new QTableWidgetItem(t.grouping));
+        m_trackTable->setItem(i, 15, new QTableWidgetItem(t.comment));
+        m_trackTable->setItem(i, 16, new QTableWidgetItem(t.startTimeSec > 0.0 ? QString::number(t.startTimeSec, 'f', 1) : QString()));
+        m_trackTable->setItem(i, 17, new QTableWidgetItem(t.stopTimeSec > 0.0 ? QString::number(t.stopTimeSec, 'f', 1) : QString()));
 
         auto* fnItem = new QTableWidgetItem(QFileInfo(t.path).fileName());
         fnItem->setFlags(fnItem->flags() & ~Qt::ItemIsEditable);
         fnItem->setForeground(QColor("#8c92a4"));
         fnItem->setToolTip(t.path);
-        m_trackTable->setItem(i, 12, fnItem);
+        m_trackTable->setItem(i, 18, fnItem);
     }
 }
 
@@ -637,6 +654,12 @@ void TagEditorDialog::syncTableToTracks() {
         t.albumType = cellText(i, 9);
         t.mood = cellText(i, 10);
         t.bpm = qMax(0, cellText(i, 11).toInt());
+        t.composer = cellText(i, 12);
+        t.publisher = cellText(i, 13);
+        t.grouping = cellText(i, 14);
+        t.comment = cellText(i, 15);
+        t.startTimeSec = qMax(0.0, cellText(i, 16).toDouble());
+        t.stopTimeSec = qMax(0.0, cellText(i, 17).toDouble());
     }
 }
 

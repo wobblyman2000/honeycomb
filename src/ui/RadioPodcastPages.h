@@ -3,9 +3,13 @@
 #include "core/Track.h"
 #include "db/Database.h"
 
+#include <QLabel>
 #include <QListWidget>
 #include <QNetworkAccessManager>
+#include <QProcess>
+#include <QPushButton>
 #include <QTableWidget>
+#include <QTimer>
 #include <QVector>
 #include <QWidget>
 
@@ -15,6 +19,7 @@ class RadioPage : public QWidget {
     Q_OBJECT
 public:
     explicit RadioPage(Database* db, QWidget* parent = nullptr);
+    ~RadioPage() override;
     void reload();
 
 signals:
@@ -24,9 +29,17 @@ private:
     void onAddStation();
     void onRemoveSelected();
     void playRow(int row);
+    void toggleRecording();
+    void stopRecording();
 
     Database* m_db = nullptr;
     QTableWidget* m_table = nullptr;
+    QPushButton* m_recordBtn = nullptr;
+    QLabel* m_recordStatus = nullptr;
+    QProcess* m_recordProc = nullptr;
+    QTimer* m_recordTimer = nullptr;
+    int m_recordElapsedSec = 0;
+    QString m_recordOutFile;
     QVector<Database::RadioStation> m_stations;
 };
 

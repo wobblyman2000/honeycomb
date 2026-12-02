@@ -17,7 +17,9 @@ public:
     explicit AudioEngine(QObject* parent = nullptr);
     ~AudioEngine() override;
 
-    void playFile(const QString& path);
+    void playFile(const QString& path, double startSec = 0.0, double stopSec = 0.0);
+    void preloadNextFile(const QString& path);
+    void clearPreloadedNext();
     void togglePause();
     void setPaused(bool paused);
     void stop();
@@ -62,6 +64,7 @@ signals:
     void positionChanged(double seconds);
     void durationChanged(double seconds);
     void trackFinished();
+    void gaplessTrackAdvanced();
     void errorOccurred(const QString& message);
 
 private:
@@ -85,6 +88,7 @@ private:
     QTimer* m_fadeInTimer = nullptr;
     double m_fadeInElapsed = 0.0;
     QString m_audioDevice = "auto";
+    QString m_preloadedPath;
 
     bool m_eqEnabled = false;
     double m_eqPreampDb = 0.0;
@@ -99,6 +103,9 @@ private:
     double m_cueStartSec = 0.0;
     double m_cueEndSec = 0.0; // <= 0 means until EOF
     bool m_cueEndTriggered = false;
+
+    double m_trimStopSec = 0.0;
+    bool m_trimEndTriggered = false;
 };
 
 } // namespace honeycomb

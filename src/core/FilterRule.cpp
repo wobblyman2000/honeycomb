@@ -24,6 +24,10 @@ QString columnForField(FilterField f) {
     case FilterField::Album: return "album";
     case FilterField::AlbumType: return "album_type";
     case FilterField::Genre: return "genre";
+    case FilterField::Composer: return "composer";
+    case FilterField::Grouping: return "grouping";
+    case FilterField::Comment: return "comment";
+    case FilterField::Publisher: return "publisher";
     case FilterField::Year: return "year";
     case FilterField::Format: return "format";
     case FilterField::Bitrate: return "bitrate";
@@ -72,7 +76,7 @@ QString compileCondition(const RuleCondition& c, QVariantList& bindValues) {
     }
 
     if (c.field == FilterField::AnyField) {
-        const QStringList cols = {"title", "artist", "album_artist", "album", "album_type", "genre", "path"};
+        const QStringList cols = {"title", "artist", "album_artist", "album", "album_type", "genre", "composer", "grouping", "publisher", "comment", "path"};
         QStringList parts;
         const QString pattern = QString("%%1%").arg(escapeLike(c.value));
         for (const auto& col : cols) {
@@ -104,9 +108,10 @@ QString compileCondition(const RuleCondition& c, QVariantList& bindValues) {
         }
     }
 
-    // Multi-value semicolon-separated Genre, Artist, AlbumArtist & AlbumType matching (MusicBee style: "Jon English; Mario Millo")
+    // Multi-value semicolon-separated matching (MusicBee style)
     if ((c.field == FilterField::Genre || c.field == FilterField::Artist ||
-         c.field == FilterField::AlbumArtist || c.field == FilterField::AlbumType) &&
+         c.field == FilterField::AlbumArtist || c.field == FilterField::AlbumType ||
+         c.field == FilterField::Composer || c.field == FilterField::Publisher) &&
         (c.op == FilterOp::Is || c.op == FilterOp::IsNot || c.op == FilterOp::IsAnyOf || c.op == FilterOp::IsNotAnyOf)) {
         const QString colExpr = (c.field == FilterField::AlbumArtist)
                                     ? QStringLiteral("COALESCE(NULLIF(album_artist, ''), artist)")
@@ -234,6 +239,10 @@ QString filterFieldToString(FilterField f) {
     case FilterField::Album: return "album";
     case FilterField::AlbumType: return "album_type";
     case FilterField::Genre: return "genre";
+    case FilterField::Composer: return "composer";
+    case FilterField::Grouping: return "grouping";
+    case FilterField::Comment: return "comment";
+    case FilterField::Publisher: return "publisher";
     case FilterField::Year: return "year";
     case FilterField::Format: return "format";
     case FilterField::Bitrate: return "bitrate";
@@ -257,6 +266,10 @@ FilterField filterFieldFromString(const QString& s) {
     if (s == "album") return FilterField::Album;
     if (s == "album_type") return FilterField::AlbumType;
     if (s == "genre") return FilterField::Genre;
+    if (s == "composer") return FilterField::Composer;
+    if (s == "grouping") return FilterField::Grouping;
+    if (s == "comment") return FilterField::Comment;
+    if (s == "publisher") return FilterField::Publisher;
     if (s == "year") return FilterField::Year;
     if (s == "format") return FilterField::Format;
     if (s == "bitrate") return FilterField::Bitrate;
@@ -280,6 +293,10 @@ QString filterFieldDisplayName(FilterField f) {
     case FilterField::Album: return "Album";
     case FilterField::AlbumType: return "Album Type";
     case FilterField::Genre: return "Genre";
+    case FilterField::Composer: return "Composer";
+    case FilterField::Grouping: return "Grouping";
+    case FilterField::Comment: return "Comment";
+    case FilterField::Publisher: return "Publisher / Label";
     case FilterField::Year: return "Year";
     case FilterField::Format: return "Format";
     case FilterField::Bitrate: return "Bitrate (kbps)";
@@ -357,6 +374,10 @@ QVector<FilterField> allFilterFields() {
         FilterField::Artist,
         FilterField::Album,
         FilterField::AlbumType,
+        FilterField::Composer,
+        FilterField::Publisher,
+        FilterField::Grouping,
+        FilterField::Comment,
         FilterField::Title,
         FilterField::Loved,
         FilterField::IsCompilation,

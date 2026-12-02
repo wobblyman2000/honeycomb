@@ -278,6 +278,12 @@ bool Database::initSchema() {
     bool hasSkipCount = false;
     bool hasIsLoved = false;
     bool hasDiscSubtitle = false;
+    bool hasComposer = false;
+    bool hasGrouping = false;
+    bool hasComment = false;
+    bool hasPublisher = false;
+    bool hasStartTimeSec = false;
+    bool hasStopTimeSec = false;
     sqlite3_stmt* pragmaStmt = nullptr;
     if (sqlite3_prepare_v2(m_db, "PRAGMA table_info(tracks)", -1, &pragmaStmt, nullptr) == SQLITE_OK) {
         while (sqlite3_step(pragmaStmt) == SQLITE_ROW) {
@@ -292,6 +298,12 @@ bool Database::initSchema() {
             else if (col == "skip_count") hasSkipCount = true;
             else if (col == "is_loved") hasIsLoved = true;
             else if (col == "disc_subtitle") hasDiscSubtitle = true;
+            else if (col == "composer") hasComposer = true;
+            else if (col == "grouping") hasGrouping = true;
+            else if (col == "comment") hasComment = true;
+            else if (col == "publisher") hasPublisher = true;
+            else if (col == "start_time_sec") hasStartTimeSec = true;
+            else if (col == "stop_time_sec") hasStopTimeSec = true;
         }
         sqlite3_finalize(pragmaStmt);
     }
@@ -324,6 +336,24 @@ bool Database::initSchema() {
     }
     if (!hasDiscSubtitle) {
         sqlite3_exec(m_db, "ALTER TABLE tracks ADD COLUMN disc_subtitle TEXT NOT NULL DEFAULT '';", nullptr, nullptr, nullptr);
+    }
+    if (!hasComposer) {
+        sqlite3_exec(m_db, "ALTER TABLE tracks ADD COLUMN composer TEXT NOT NULL DEFAULT '';", nullptr, nullptr, nullptr);
+    }
+    if (!hasGrouping) {
+        sqlite3_exec(m_db, "ALTER TABLE tracks ADD COLUMN grouping TEXT NOT NULL DEFAULT '';", nullptr, nullptr, nullptr);
+    }
+    if (!hasComment) {
+        sqlite3_exec(m_db, "ALTER TABLE tracks ADD COLUMN comment TEXT NOT NULL DEFAULT '';", nullptr, nullptr, nullptr);
+    }
+    if (!hasPublisher) {
+        sqlite3_exec(m_db, "ALTER TABLE tracks ADD COLUMN publisher TEXT NOT NULL DEFAULT '';", nullptr, nullptr, nullptr);
+    }
+    if (!hasStartTimeSec) {
+        sqlite3_exec(m_db, "ALTER TABLE tracks ADD COLUMN start_time_sec REAL NOT NULL DEFAULT 0;", nullptr, nullptr, nullptr);
+    }
+    if (!hasStopTimeSec) {
+        sqlite3_exec(m_db, "ALTER TABLE tracks ADD COLUMN stop_time_sec REAL NOT NULL DEFAULT 0;", nullptr, nullptr, nullptr);
     }
 
     // One-time upgrade of 0..5 star ratings to 0..10 half-star units
@@ -453,8 +483,8 @@ bool Database::upsertTracks(const QVector<Track>& tracks, bool newTracksToInbox)
             path, title, artist, album_artist, album, genre, year,
             track_number, disc_number, duration_ms, bitrate, sample_rate,
             format, date_added, is_compilation, album_type, art_hash, is_inbox, bpm,
-            file_mtime, file_size, disc_subtitle
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            file_mtime, file_size, disc_subtitle, composer, grouping, comment, publisher
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(path) DO UPDATE SET
             title = excluded.title,
             artist = excluded.artist,
@@ -474,7 +504,11 @@ bool Database::upsertTracks(const QVector<Track>& tracks, bool newTracksToInbox)
             bpm = CASE WHEN excluded.bpm > 0 THEN excluded.bpm ELSE tracks.bpm END,
             file_mtime = CASE WHEN excluded.file_mtime > 0 THEN excluded.file_mtime ELSE tracks.file_mtime END,
             file_size = CASE WHEN excluded.file_size > 0 THEN excluded.file_size ELSE tracks.file_size END,
-            disc_subtitle = CASE WHEN excluded.disc_subtitle != '' THEN excluded.disc_subtitle ELSE tracks.disc_subtitle END;
+            disc_subtitle = CASE WHEN excluded.disc_subtitle != '' THEN excluded.disc_subtitle ELSE tracks.disc_subtitle END,
+            composer = CASE WHEN excluded.composer != '' THEN excluded.composer ELSE tracks.composer END,
+            grouping = CASE WHEN excluded.grouping != '' THEN excluded.grouping ELSE tracks.grouping END,
+            comment = CASE WHEN excluded.comment != '' THEN excluded.comment ELSE tracks.comment END,
+            publisher = CASE WHEN excluded.publisher != '' THEN excluded.publisher ELSE tracks.publisher END;
     )SQL";
 
     sqlite3_stmt* stmt = nullptr;
@@ -516,6 +550,10 @@ bool Database::upsertTracks(const QVector<Track>& tracks, bool newTracksToInbox)
         sqlite3_bind_int64(stmt, 20, t.fileMtime);
         sqlite3_bind_int64(stmt, 21, t.fileSize);
         bindStr(22, t.discSubtitle);
+        bindStr(23, t.composer);
+        bindStr(24, t.grouping);
+        bindStr(25, t.comment);
+        bindStr(26, t.publisher);
 
         sqlite3_step(stmt);
     }
@@ -556,7 +594,15 @@ bool Database::updateTracksTags(const QVector<Track>& tracks) {
             disc_subtitle = ?,
             is_compilation = ?,
             album_type = ?,
-            art_hash = ?
+            art_hash = ?,
+            mood = ?,
+            bpm = ?,
+            composer = ?,
+            grouping = ?,
+            comment = ?,
+            publisher = ?,
+            start_time_sec = ?,
+            stop_time_sec = ?
         WHERE id = ?;
     )SQL";
 
@@ -587,7 +633,15 @@ bool Database::updateTracksTags(const QVector<Track>& tracks) {
         sqlite3_bind_int(stmt, 10, t.isCompilation ? 1 : 0);
         bindStr(11, t.albumType);
         bindStr(12, t.artHash);
-        sqlite3_bind_int64(stmt, 13, t.id);
+        bindStr(13, t.mood);
+        sqlite3_bind_int(stmt, 14, t.bpm);
+        bindStr(15, t.composer);
+        bindStr(16, t.grouping);
+        bindStr(17, t.comment);
+        bindStr(18, t.publisher);
+        sqlite3_bind_double(stmt, 19, t.startTimeSec);
+        sqlite3_bind_double(stmt, 20, t.stopTimeSec);
+        sqlite3_bind_int64(stmt, 21, t.id);
 
         sqlite3_step(stmt);
     }
@@ -858,14 +912,19 @@ QStringList Database::distinctValuesForField(FilterField field) const {
     }
 
     if (field == FilterField::Genre || field == FilterField::Artist ||
-        field == FilterField::AlbumArtist || field == FilterField::AlbumType) {
+        field == FilterField::AlbumArtist || field == FilterField::AlbumType ||
+        field == FilterField::Composer || field == FilterField::Publisher) {
         const char* colSql = (field == FilterField::Genre)
                                  ? "SELECT DISTINCT genre FROM tracks WHERE is_inbox = 0 AND genre != ''"
                                  : (field == FilterField::Artist)
                                        ? "SELECT DISTINCT artist FROM tracks WHERE is_inbox = 0 AND artist != ''"
                                        : (field == FilterField::AlbumArtist)
                                              ? "SELECT DISTINCT COALESCE(NULLIF(album_artist, ''), artist) FROM tracks WHERE is_inbox = 0 AND COALESCE(NULLIF(album_artist, ''), artist) != ''"
-                                             : "SELECT DISTINCT album_type FROM tracks WHERE is_inbox = 0 AND album_type != ''";
+                                             : (field == FilterField::Composer)
+                                                   ? "SELECT DISTINCT composer FROM tracks WHERE is_inbox = 0 AND composer != ''"
+                                                   : (field == FilterField::Publisher)
+                                                         ? "SELECT DISTINCT publisher FROM tracks WHERE is_inbox = 0 AND publisher != ''"
+                                                         : "SELECT DISTINCT album_type FROM tracks WHERE is_inbox = 0 AND album_type != ''";
         QSet<QString> seenLower;
         sqlite3_stmt* stmt = nullptr;
         if (sqlite3_prepare_v2(m_db, colSql, -1, &stmt, nullptr) == SQLITE_OK) {
@@ -1217,7 +1276,8 @@ QVector<Track> Database::queryTracks(const RuleGroup& rules,
     const QString sql = QString(
         "SELECT id, path, title, artist, album_artist, album, genre, year, "
         "       track_number, disc_number, duration_ms, bitrate, sample_rate, "
-        "       format, rating, play_count, date_added, last_played, is_compilation, album_type, art_hash, mood, custom_tags, bpm, skip_count, is_loved, disc_subtitle "
+        "       format, rating, play_count, date_added, last_played, is_compilation, album_type, art_hash, mood, custom_tags, bpm, skip_count, is_loved, disc_subtitle, "
+        "       composer, grouping, comment, publisher, start_time_sec, stop_time_sec "
         "FROM tracks "
         "WHERE is_inbox = 0 AND (%1) AND (%2) AND (%3) "
         "%4"
@@ -1256,6 +1316,12 @@ QVector<Track> Database::queryTracks(const RuleGroup& rules,
             t.skipCount = sqlite3_column_int(stmt, 24);
             t.isLoved = sqlite3_column_int(stmt, 25) != 0;
             t.discSubtitle = colText(stmt, 26);
+            t.composer = colText(stmt, 27);
+            t.grouping = colText(stmt, 28);
+            t.comment = colText(stmt, 29);
+            t.publisher = colText(stmt, 30);
+            t.startTimeSec = sqlite3_column_double(stmt, 31);
+            t.stopTimeSec = sqlite3_column_double(stmt, 32);
             tracks.append(t);
         }
         sqlite3_finalize(stmt);

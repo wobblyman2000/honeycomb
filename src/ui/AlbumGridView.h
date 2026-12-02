@@ -21,29 +21,41 @@ public:
         DiscCountRole,
         ArtHashRole,
         IsCompilationRole,
-        AlbumTypeRole
+        AlbumTypeRole,
+        IsHeaderRole,
+        HeaderTextRole
     };
 
     explicit AlbumGridModel(ArtCache* artCache, QObject* parent = nullptr);
 
-    void setAlbums(const QVector<Album>& albums);
+    void setAlbums(const QVector<Album>& albums, bool showHeaders = false, const QString& groupMode = QString());
     const Album* albumAt(int row) const;
+    bool isHeaderAt(int row) const;
     void setArtworkSize(int sizePx);
     int artworkSize() const { return m_artSize; }
 
     int rowCount(const QModelIndex& parent = QModelIndex()) const override;
     QVariant data(const QModelIndex& index, int role = Qt::DisplayRole) const override;
+    Qt::ItemFlags flags(const QModelIndex& index) const override;
+    QStringList mimeTypes() const override;
+    QMimeData* mimeData(const QModelIndexList& indexes) const override;
 
 private:
+    struct GridItem {
+        bool isHeader = false;
+        QString headerText;
+        Album album;
+    };
+
     ArtCache* m_artCache = nullptr;
-    QVector<Album> m_albums;
+    QVector<GridItem> m_items;
     int m_artSize = 200;
 };
 
 class AlbumGridDelegate : public QStyledItemDelegate {
     Q_OBJECT
 public:
-    explicit AlbumGridDelegate(ArtCache* artCache, int* artSizePtr, QObject* parent = nullptr);
+    explicit AlbumGridDelegate(ArtCache* artCache, int* artSizePtr, QListView* view, QObject* parent = nullptr);
 
     void paint(QPainter* painter, const QStyleOptionViewItem& option, const QModelIndex& index) const override;
     QSize sizeHint(const QStyleOptionViewItem& option, const QModelIndex& index) const override;
@@ -51,6 +63,7 @@ public:
 private:
     ArtCache* m_artCache = nullptr;
     int* m_artSizePtr = nullptr;
+    QListView* m_view = nullptr;
 };
 
 class AlbumGridView : public QListView {
@@ -58,7 +71,7 @@ class AlbumGridView : public QListView {
 public:
     explicit AlbumGridView(ArtCache* artCache, QWidget* parent = nullptr);
 
-    void setAlbums(const QVector<Album>& albums);
+    void setAlbums(const QVector<Album>& albums, bool showHeaders = false, const QString& groupMode = QString());
     void setArtworkSize(int sizePx);
     int artworkSize() const { return m_artSize; }
     static void setSquareCovers(bool square);
@@ -96,11 +109,13 @@ signals:
 protected:
     void wheelEvent(QWheelEvent* event) override;
     void contextMenuEvent(QContextMenuEvent* event) override;
+    void resizeEvent(QResizeEvent* event) override;
 
 private:
     ArtCache* m_artCache = nullptr;
     AlbumGridModel* m_model = nullptr;
     int m_artSize = 200;
+    bool m_showHeaders = false;
     QStringList m_customAlbumTypes;
     QVector<QPair<QString, QString>> m_playlists;
 };

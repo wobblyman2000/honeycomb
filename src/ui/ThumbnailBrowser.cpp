@@ -160,6 +160,9 @@ void ThumbnailBrowser::reloadCategories() {
     m_categoryCombo->addItem("Decade", "decade");
     m_categoryCombo->addItem("Year", "year");
     m_categoryCombo->addItem("Album Type", "albumType");
+    m_categoryCombo->addItem("Composer", "composer");
+    m_categoryCombo->addItem("Publisher / Label", "publisher");
+    m_categoryCombo->addItem("Grouping", "grouping");
     m_categoryCombo->addItem("Folder", "folder");
     m_categoryCombo->addItem("Format", "format");
     m_categoryCombo->addItem("Bitrate / Quality", "bitrate");
@@ -322,6 +325,27 @@ QStringList ThumbnailBrowser::valuesForTrack(const Track& t, const QString& cate
     }
     if (categoryKey == "mood") {
         return {t.mood.isEmpty() ? "No Mood" : t.mood};
+    }
+    if (categoryKey == "composer") {
+        if (t.composer.trimmed().isEmpty()) return {"Unknown Composer"};
+        QStringList out;
+        for (const QString& p : t.composer.split(';', Qt::SkipEmptyParts)) {
+            const QString c = p.trimmed();
+            if (!c.isEmpty()) out.append(c);
+        }
+        return out.isEmpty() ? QStringList{"Unknown Composer"} : out;
+    }
+    if (categoryKey == "grouping") {
+        return {t.grouping.trimmed().isEmpty() ? "(Ungrouped)" : t.grouping.trimmed()};
+    }
+    if (categoryKey == "publisher") {
+        if (t.publisher.trimmed().isEmpty()) return {"Unknown Label"};
+        QStringList out;
+        for (const QString& p : t.publisher.split(';', Qt::SkipEmptyParts)) {
+            const QString l = p.trimmed();
+            if (!l.isEmpty()) out.append(l);
+        }
+        return out.isEmpty() ? QStringList{"Unknown Label"} : out;
     }
     if (categoryKey.startsWith("custom:")) {
         const QString name = categoryKey.mid(7);

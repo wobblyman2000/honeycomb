@@ -182,6 +182,11 @@ private:
     void updateCurrentTabTitle(const QString& title);
 
     void playTrackAtIndex(int index);
+    void preloadNextGaplessTrack();
+    void onGaplessTrackAdvanced();
+    void pushQueueUndoSnapshot();
+    void undoQueueChange();
+    void exportLibraryReport();
     void playNext();
     bool playNextAlbumInCollection();
     void playPrev();
@@ -417,6 +422,9 @@ private:
     QPushButton* m_playPauseBtn = nullptr;
     QPushButton* m_shuffleBtn = nullptr;
     QPushButton* m_repeatBtn = nullptr;
+    QPushButton* m_stopAfterBtn = nullptr;
+    QAction* m_actStopAfterCurrent = nullptr;
+    QPushButton* m_queueUndoBtn = nullptr;
     QPushButton* m_abLoopBtn = nullptr;
     double m_loopA = -1.0;
     double m_loopB = -1.0;
@@ -430,12 +438,15 @@ private:
 
     // Playback Queue State
     QVector<Track> m_queue;
+    QVector<QPair<QVector<Track>, int>> m_queueUndoStack;
     int m_queueIndex = -1;
     double m_currentPosSec = 0.0;
     double m_currentDurationSec = 0.0;
     bool m_userSeeking = false;
     bool m_shuffle = false;
     bool m_repeat = false;
+    bool m_stopAfterCurrent = false;
+    bool m_showAlbumGroupHeaders = false;
     bool m_autoDj = false;
     bool m_continueNextAlbum = false;
     bool m_shuffleAlbums = false;

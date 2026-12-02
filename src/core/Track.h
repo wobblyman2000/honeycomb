@@ -32,6 +32,12 @@ struct Track {
     QString albumType;
     QString mood;
     int bpm = 0;
+    QString composer;
+    QString grouping;
+    QString comment;
+    QString publisher;
+    double startTimeSec = 0.0;
+    double stopTimeSec = 0.0;
     int64_t fileMtime = 0;
     int64_t fileSize = 0;
     QMap<QString, QString> customTags;

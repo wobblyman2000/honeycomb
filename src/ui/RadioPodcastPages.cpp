@@ -1,7 +1,9 @@
 #include "ui/RadioPodcastPages.h"
 
+#include <QDateTime>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QDir>
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
@@ -12,7 +14,9 @@
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QSplitter>
+#include <QStandardPaths>
 #include <QUuid>
 #include <QVBoxLayout>
 #include <QXmlStreamReader>
@@ -29,13 +33,21 @@ RadioPage::RadioPage(Database* db, QWidget* parent) : QWidget(parent), m_db(db) 
     title->setStyleSheet("font-size: 16px; font-weight: 700;");
     auto* addBtn = new QPushButton("+ Add Station...", this);
     auto* playBtn = new QPushButton("▶ Play", this);
+    m_recordBtn = new QPushButton("🔴 Record", this);
+    m_recordBtn->setToolTip("Record the selected live radio stream to MP3 using ffmpeg");
     auto* delBtn = new QPushButton("Remove", this);
     hdr->addWidget(title);
     hdr->addStretch();
     hdr->addWidget(addBtn);
     hdr->addWidget(playBtn);
+    hdr->addWidget(m_recordBtn);
     hdr->addWidget(delBtn);
     root->addLayout(hdr);
+
+    m_recordStatus = new QLabel("", this);
+    m_recordStatus->setStyleSheet("color: #ff6b6b; font-size: 11px; font-weight: 600;");
+    m_recordStatus->setVisible(false);
+    root->addWidget(m_recordStatus);
 
     m_table = new QTableWidget(0, 3, this);
     m_table->setHorizontalHeaderLabels({"Station", "Genre", "Stream URL"});
@@ -49,8 +61,22 @@ RadioPage::RadioPage(Database* db, QWidget* parent) : QWidget(parent), m_db(db) 
     m_table->setAlternatingRowColors(true);
     root->addWidget(m_table, 1);
 
+    m_recordTimer = new QTimer(this);
+    m_recordTimer->setInterval(1000);
+    connect(m_recordTimer, &QTimer::timeout, this, [this]() {
+        ++m_recordElapsedSec;
+        const int mins = m_recordElapsedSec / 60;
+        const int secs = m_recordElapsedSec % 60;
+        m_recordStatus->setText(
+            QString("🔴 Recording (%1:%2)  →  %3")
+                .arg(mins, 2, 10, QChar('0'))
+                .arg(secs, 2, 10, QChar('0'))
+                .arg(m_recordOutFile));
+    });
+
     connect(addBtn, &QPushButton::clicked, this, &RadioPage::onAddStation);
     connect(delBtn, &QPushButton::clicked, this, &RadioPage::onRemoveSelected);
+    connect(m_recordBtn, &QPushButton::clicked, this, &RadioPage::toggleRecording);
     connect(playBtn, &QPushButton::clicked, this, [this]() {
         playRow(m_table->currentRow());
     });
@@ -59,6 +85,77 @@ RadioPage::RadioPage(Database* db, QWidget* parent) : QWidget(parent), m_db(db) 
     });
 
     reload();
+}
+
+RadioPage::~RadioPage() {
+    stopRecording();
+}
+
+void RadioPage::toggleRecording() {
+    if (m_recordProc && m_recordProc->state() != QProcess::NotRunning) {
+        stopRecording();
+        return;
+    }
+    const int row = m_table->currentRow();
+    if (row < 0 || row >= m_stations.size()) {
+        QMessageBox::information(this, "Record Radio Stream", "Select a radio station row first.");
+        return;
+    }
+    const auto& s = m_stations[row];
+    const QString outDir = QStandardPaths::writableLocation(QStandardPaths::MusicLocation) + "/Honeycomb Recordings";
+    QDir().mkpath(outDir);
+
+    QString safeName = s.name;
+    safeName.replace(QRegularExpression("[^A-Za-z0-9 _-]"), "_");
+    safeName = safeName.trimmed();
+    if (safeName.isEmpty()) safeName = "Radio";
+
+    const QString stamp = QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss");
+    m_recordOutFile = QString("%1/%2_%3.mp3").arg(outDir, safeName, stamp);
+
+    m_recordProc = new QProcess(this);
+    connect(m_recordProc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this, [this](int, QProcess::ExitStatus) {
+        m_recordTimer->stop();
+        m_recordBtn->setText("🔴 Record");
+        m_recordBtn->setStyleSheet("");
+        if (!m_recordOutFile.isEmpty()) {
+            m_recordStatus->setStyleSheet("color: #6bcb77; font-size: 11px; font-weight: 600;");
+            m_recordStatus->setText(QString("✓ Recording saved: %1").arg(m_recordOutFile));
+            m_recordStatus->setVisible(true);
+        }
+        if (m_recordProc) {
+            m_recordProc->deleteLater();
+            m_recordProc = nullptr;
+        }
+    });
+
+    m_recordProc->start("ffmpeg", {"-y", "-i", s.url, "-vn", "-c:a", "libmp3lame", "-q:a", "2", m_recordOutFile});
+    if (!m_recordProc->waitForStarted(3000)) {
+        QMessageBox::warning(this, "Record Radio Stream", "Could not start ffmpeg. Make sure ffmpeg is installed.");
+        m_recordProc->deleteLater();
+        m_recordProc = nullptr;
+        return;
+    }
+
+    m_recordElapsedSec = 0;
+    m_recordBtn->setText("⏹ Stop Recording");
+    m_recordBtn->setStyleSheet("background: #b91c1c; color: white; font-weight: 700;");
+    m_recordStatus->setStyleSheet("color: #ff6b6b; font-size: 11px; font-weight: 600;");
+    m_recordStatus->setText(QString("🔴 Recording (00:00)  →  %1").arg(m_recordOutFile));
+    m_recordStatus->setVisible(true);
+    m_recordTimer->start();
+}
+
+void RadioPage::stopRecording() {
+    if (m_recordTimer) m_recordTimer->stop();
+    if (m_recordProc && m_recordProc->state() != QProcess::NotRunning) {
+        m_recordProc->write("q");
+        m_recordProc->closeWriteChannel();
+        if (!m_recordProc->waitForFinished(2500)) {
+            m_recordProc->terminate();
+            m_recordProc->waitForFinished(1500);
+        }
+    }
 }
 
 void RadioPage::reload() {

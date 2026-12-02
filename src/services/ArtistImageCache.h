@@ -46,6 +46,10 @@ public:
     void cancelBatch();
     bool isBatchRunning() const { return m_batchTotal > 0 && m_batchDone < m_batchTotal; }
 
+    // Auto-fetch transparent PNG band/artist logos via TheAudioDB
+    void requestArtistLogo(const QString& artistName);
+    void fetchLogoBatch(const QStringList& artists);
+
     QString cacheFilePathForArtist(const QString& artistName) const;
 
 signals:
@@ -53,6 +57,9 @@ signals:
     void artistImageCleared(const QString& artistName);
     void batchProgress(int done, int total, const QString& currentArtist);
     void batchFinished(int fetched, int total);
+    void artistLogoReady(const QString& artistName, const QPixmap& logo);
+    void logoBatchProgress(int done, int total, const QString& currentArtist);
+    void logoBatchFinished(int fetched, int total);
 
 private:
     struct PendingReq {
@@ -62,6 +69,8 @@ private:
     };
 
     void pumpQueue();
+    void pumpLogoQueue();
+    void fetchLogoFromAudioDb(const PendingReq& req);
     void fetchFromDeezer(const PendingReq& req);
     void fetchFromAudioDb(const PendingReq& req);
     void fetchFromWikipedia(const PendingReq& req);
@@ -79,6 +88,14 @@ private:
     int m_batchTotal = 0;
     int m_batchDone = 0;
     int m_batchFetched = 0;
+
+    QSet<QString> m_logoInFlight;
+    QSet<QString> m_logoFailedSession;
+    QQueue<PendingReq> m_logoQueue;
+    int m_activeLogoRequests = 0;
+    int m_logoBatchTotal = 0;
+    int m_logoBatchDone = 0;
+    int m_logoBatchFetched = 0;
 };
 
 } // namespace honeycomb
