@@ -91,6 +91,12 @@ private:
     QVector<Track> queryTracksForAlbum(const Collection& active, const Album& album) const;
     void groupTracksAsSinglesChart(const QVector<Track>& tracks);
     void combineAlbumsAsMultiDisc(const QVector<Album>& albums);
+    void openCommandPalette();
+    void openDuplicateFinder();
+    QStringList findAlbumExtraFiles(const QString& sampleTrackPath) const;
+    void openBookletOrNotes(const QStringList& files);
+    void startSmartRadioFromAlbum(const Album& album);
+    void saveShiftedLrcOffset(int64_t offsetMs);
 
     void openAlbumDrawer(const Album& album);
     void closeAlbumDrawer();
@@ -379,6 +385,9 @@ private:
     QLabel* m_drawerArt = nullptr;
     QLabel* m_drawerTitle = nullptr;
     QLabel* m_drawerSub = nullptr;
+    QPushButton* m_drawerBookletBtn = nullptr;
+    QStringList m_drawerBookletFiles;
+    QStringList m_currentTrackBookletFiles;
     QTableWidget* m_drawerTable = nullptr;
     QTableWidget* m_drawerTable2 = nullptr;
     Album m_drawerAlbum;
@@ -412,6 +421,7 @@ private:
     QString m_lastBioArtist;
     QPixmap m_currentFanart;
     LyricsData m_currentLyrics;
+    int64_t m_lyricsOffsetMs = 0;
     int m_sidebarActiveLyric = -1;
 
     // Selection & Queue Status Bar

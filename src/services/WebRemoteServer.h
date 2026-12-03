@@ -36,14 +36,21 @@ public:
 
     void setStatusProvider(std::function<StatusSnapshot()> fn) { m_statusFn = std::move(fn); }
     void setSearchProvider(std::function<QVector<Track>(const QString&)> fn) { m_searchFn = std::move(fn); }
+    void setAlbumsProvider(std::function<QVector<Album>(const QString&)> fn) { m_albumsFn = std::move(fn); }
+    void setArtHashPathProvider(std::function<QString(const QString&)> fn) { m_artHashFn = std::move(fn); }
+    void setLyricsProvider(std::function<QString()> fn) { m_lyricsFn = std::move(fn); }
 
 signals:
     void playPauseRequested();
     void nextRequested();
     void prevRequested();
     void volumeChangeRequested(int vol);
+    void seekSecondsRequested(double sec);
     void playTrackPathRequested(const QString& path);
+    void enqueueTrackPathRequested(const QString& path);
+    void playAlbumRequested(const QString& album, const QString& artist);
     void playQueueIndexRequested(int index);
+    void moveQueueIndexRequested(int fromIndex, int toIndex);
 
 private:
     void handleConnection();
@@ -54,6 +61,9 @@ private:
     QTcpServer* m_server = nullptr;
     std::function<StatusSnapshot()> m_statusFn;
     std::function<QVector<Track>(const QString&)> m_searchFn;
+    std::function<QVector<Album>(const QString&)> m_albumsFn;
+    std::function<QString(const QString&)> m_artHashFn;
+    std::function<QString()> m_lyricsFn;
 };
 
 } // namespace honeycomb

@@ -10,10 +10,12 @@
 #include "BatchTagToolsDialog.h"
 #include "BpmAnalyzerDialog.h"
 #include "CdRipperDialog.h"
+#include "CommandPaletteDialog.h"
 #include "ConvertDialog.h"
 #include "CoverArtDialog.h"
 #include "CustomTagsDialog.h"
 #include "DeviceSyncDialog.h"
+#include "DuplicateFinderDialog.h"
 #include "EqualizerDialog.h"
 #include "HighlightRulesDialog.h"
 #include "LibraryHealthDialog.h"
@@ -401,15 +403,44 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     m_webRemote->setSearchProvider([this](const QString& q) {
         return m_db.queryTracks(RuleGroup{}, q, SortOrder::AlbumArtistYear, QString(), QString(), 40);
     });
+    m_webRemote->setAlbumsProvider([this](const QString& q) {
+        return m_db.queryAlbums(RuleGroup{}, q, SortOrder::AlbumArtistYear);
+    });
+    m_webRemote->setArtHashPathProvider([this](const QString& h) {
+        return artFileForHash(h);
+    });
+    m_webRemote->setLyricsProvider([this]() {
+        QStringList out;
+        for (const auto& ln : m_currentLyrics.lines) out.append(ln.text);
+        return out.join('\n');
+    });
     connect(m_webRemote, &WebRemoteServer::playPauseRequested, this, &MainWindow::activeTogglePause);
     connect(m_webRemote, &WebRemoteServer::nextRequested, this, &MainWindow::playNext);
     connect(m_webRemote, &WebRemoteServer::prevRequested, this, &MainWindow::playPrev);
     connect(m_webRemote, &WebRemoteServer::volumeChangeRequested, this, [this](int v) {
         if (m_volumeSlider) m_volumeSlider->setValue(v);
     });
+    connect(m_webRemote, &WebRemoteServer::seekSecondsRequested, this, &MainWindow::activeSeekSeconds);
     connect(m_webRemote, &WebRemoteServer::playQueueIndexRequested, this, &MainWindow::playTrackAtIndex);
+    connect(m_webRemote, &WebRemoteServer::moveQueueIndexRequested, this, [this](int fromIdx, int toIdx) {
+        if (fromIdx < 0 || fromIdx >= m_queue.size() || toIdx < 0 || toIdx >= m_queue.size() || fromIdx == toIdx) return;
+        const Track moved = m_queue.takeAt(fromIdx);
+        m_queue.insert(toIdx, moved);
+        if (m_queueIndex == fromIdx) m_queueIndex = toIdx;
+        else if (fromIdx < m_queueIndex && toIdx >= m_queueIndex) --m_queueIndex;
+        else if (fromIdx > m_queueIndex && toIdx <= m_queueIndex) ++m_queueIndex;
+        refreshQueueWidget();
+    });
     connect(m_webRemote, &WebRemoteServer::playTrackPathRequested, this, [this](const QString& path) {
         const auto tracks = m_db.queryTracksByPaths({path});
+        if (!tracks.isEmpty()) playQueue(tracks, 0);
+    });
+    connect(m_webRemote, &WebRemoteServer::enqueueTrackPathRequested, this, [this](const QString& path) {
+        const auto tracks = m_db.queryTracksByPaths({path});
+        for (const Track& t : tracks) enqueueTrack(t);
+    });
+    connect(m_webRemote, &WebRemoteServer::playAlbumRequested, this, [this](const QString& album, const QString& artist) {
+        const auto tracks = m_db.queryTracks(RuleGroup{}, QString(), SortOrder::AlbumArtistYear, album, artist);
         if (!tracks.isEmpty()) playQueue(tracks, 0);
     });
 
@@ -895,6 +926,15 @@ void MainWindow::setupUi() {
     });
     connect(m_nowPlayingPage, &NowPlayingPage::playNextTrackRequested, this, &MainWindow::playNextTrack);
     connect(m_nowPlayingPage, &NowPlayingPage::enqueueTrackRequested, this, &MainWindow::enqueueTrack);
+    connect(m_nowPlayingPage, &NowPlayingPage::openBookletRequested, this, [this]() {
+        openBookletOrNotes(m_currentTrackBookletFiles);
+    });
+    connect(m_nowPlayingPage, &NowPlayingPage::lyricsOffsetChangedRequested, this, [this](int64_t offsetMs) {
+        m_lyricsOffsetMs = offsetMs;
+        if (m_theater) m_theater->setLyricsOffsetMs(offsetMs);
+        updateSidebarLyrics(static_cast<int64_t>(m_currentPosSec * 1000.0));
+    });
+    connect(m_nowPlayingPage, &NowPlayingPage::saveLyricsOffsetRequested, this, &MainWindow::saveShiftedLrcOffset);
     connect(m_explorerPage, &MusicExplorerPage::playTracksRequested, this, &MainWindow::playQueue);
     connect(m_explorerPage, &MusicExplorerPage::findArtistInLibraryRequested, this, &MainWindow::findArtist);
     connect(m_statsPage, &StatsHistoryPage::playTracksRequested, this, &MainWindow::playQueue);
@@ -999,12 +1039,18 @@ void MainWindow::setupUi() {
     dText->addWidget(m_drawerTitle);
     dText->addWidget(m_drawerSub);
 
+    m_drawerBookletBtn = new QPushButton("📖 Booklet / Notes", m_drawerContentPane);
+    m_drawerBookletBtn->setVisible(false);
+    connect(m_drawerBookletBtn, &QPushButton::clicked, this, [this]() {
+        openBookletOrNotes(m_drawerBookletFiles);
+    });
     auto* dPlayBtn = new QPushButton("▶ Play Album", m_drawerContentPane);
     auto* dQueueBtn = new QPushButton("+ Queue", m_drawerContentPane);
 
     dHdr->addWidget(dCloseBtn);
     dHdr->addSpacing(4);
     dHdr->addLayout(dText, 1);
+    dHdr->addWidget(m_drawerBookletBtn);
     dHdr->addWidget(dPlayBtn);
     dHdr->addWidget(dQueueBtn);
     drawerLeft->addLayout(dHdr);
@@ -2149,6 +2195,40 @@ void MainWindow::setupUi() {
         if (!all.isEmpty()) openTagEditor(all);
     });
     connect(m_albumGrid, &AlbumGridView::combineAlbumsRequested, this, &MainWindow::combineAlbumsAsMultiDisc);
+    connect(m_albumGrid, &AlbumGridView::promoteAlbumsFromInboxRequested, this, [this, collectTracksForAlbums](const QVector<Album>& albums) {
+        const auto all = collectTracksForAlbums(albums);
+        QStringList paths;
+        paths.reserve(all.size());
+        for (const Track& t : all) paths.append(t.path);
+        if (!paths.isEmpty()) {
+            m_db.promoteInboxTracks(paths);
+            loadCollectionsSidebar();
+            refreshCurrentView(true);
+            updateStatusSelection(QString("Promoted %1 album(s) (%2 tracks) from Inbox to Library")
+                                      .arg(albums.size()).arg(paths.size()));
+        }
+    });
+    connect(m_albumGrid, &AlbumGridView::startRadioFromAlbumRequested, this, &MainWindow::startSmartRadioFromAlbum);
+    connect(m_albumGrid, &AlbumGridView::batchTagToolsAlbumsRequested, this, [this, collectTracksForAlbums](const QVector<Album>& albums) {
+        const auto all = collectTracksForAlbums(albums);
+        if (!all.isEmpty()) openBatchTagTools(all);
+    });
+    connect(m_albumGrid, &AlbumGridView::setCustomTagAlbumsRequested, this, [this, collectTracksForAlbums](const QVector<Album>& albums) {
+        const auto all = collectTracksForAlbums(albums);
+        if (!all.isEmpty()) assignCustomTagToTracks(all);
+    });
+    connect(m_albumGrid, &AlbumGridView::organizeAlbumsRequested, this, [this, collectTracksForAlbums](const QVector<Album>& albums) {
+        const auto all = collectTracksForAlbums(albums);
+        if (!all.isEmpty()) openAutoOrganize(all);
+    });
+    connect(m_albumGrid, &AlbumGridView::convertAlbumsRequested, this, [this, collectTracksForAlbums](const QVector<Album>& albums) {
+        const auto all = collectTracksForAlbums(albums);
+        if (!all.isEmpty()) openConverter(all);
+    });
+    connect(m_albumGrid, &AlbumGridView::analyzeReplayGainAlbumsRequested, this, [this, collectTracksForAlbums](const QVector<Album>& albums) {
+        const auto all = collectTracksForAlbums(albums);
+        if (!all.isEmpty()) openReplayGainScanner(all);
+    });
     connect(m_albumGrid, &AlbumGridView::albumsAddToPlaylistRequested, this, [this, collectTracksForAlbums](const QVector<Album>& albums, const QString& plId) {
         const auto all = collectTracksForAlbums(albums);
         QStringList paths;
@@ -3030,6 +3110,7 @@ void MainWindow::refreshCurrentView(bool resetColumnBrowser) {
 
     if (mode == ViewMode::AlbumCovers) {
         m_viewStack->setCurrentWidget(m_albumGrid);
+        m_albumGrid->setInboxMode(m_viewingInbox);
         m_albumGrid->setAvailableAlbumTypes(m_db.distinctAlbumTypes());
         QVector<Album> rawAlbums;
         if (m_viewingInbox || thumbActive) {
@@ -3467,6 +3548,18 @@ void MainWindow::openAlbumDrawer(const Album& album) {
     const QString subTxt = QString("%1  •  %2 tracks%3%4").arg(album.albumArtist).arg(m_drawerTracks.size()).arg(discStr, yearStr);
     m_drawerSub->setText(subTxt);
     m_drawerSub->setToolTip(subTxt);
+
+    const QString samplePath = !m_drawerTracks.isEmpty() ? m_drawerTracks.first().path : album.firstTrackPath;
+    m_drawerBookletFiles = findAlbumExtraFiles(samplePath);
+    if (m_drawerBookletBtn) {
+        m_drawerBookletBtn->setVisible(!m_drawerBookletFiles.isEmpty());
+        if (!m_drawerBookletFiles.isEmpty()) {
+            m_drawerBookletBtn->setText(
+                m_drawerBookletFiles.size() > 1
+                    ? QString("📖 Booklet / Notes (%1)").arg(m_drawerBookletFiles.size())
+                    : QStringLiteral("📖 Booklet / Notes"));
+        }
+    }
 
     qint64 totalBytes = 0;
     qint64 totalMs = 0;
@@ -4158,10 +4251,15 @@ void MainWindow::updateNowPlayingPanel(const Track& t) {
         m_transportTrackLabel->setToolTip(QString("%1 — %2 (%3)").arg(t.artist, t.title, t.album));
     }
     if (m_transportRating) m_transportRating->setRating(t.rating);
+    m_currentTrackBookletFiles = findAlbumExtraFiles(t.path);
+    m_lyricsOffsetMs = 0;
+    if (m_theater) m_theater->setLyricsOffsetMs(0);
     if (m_nowPlayingPage) {
         Track npTrack = t;
         if (npTrack.discSubtitle.isEmpty() && !discSub.isEmpty()) npTrack.discSubtitle = discSub;
         m_nowPlayingPage->updateNowPlaying(npTrack);
+        m_nowPlayingPage->setBookletAvailable(!m_currentTrackBookletFiles.isEmpty(), m_currentTrackBookletFiles.size());
+        m_nowPlayingPage->resetLyricsOffset();
     }
     if (m_waveform) m_waveform->setTrack(t.path, t.durationMs / 1000.0);
     if (m_spectrum) m_spectrum->setTrack(t.path);
@@ -4253,11 +4351,13 @@ void MainWindow::updateNowPlayingPanel(const Track& t) {
 void MainWindow::updateSidebarLyrics(int64_t posMs) {
     if (!m_currentLyrics.isSynced || m_currentLyrics.lines.isEmpty()) return;
 
+    const int64_t adjMs = posMs + m_lyricsOffsetMs;
     int active = -1;
     for (int i = 0; i < m_currentLyrics.lines.size(); ++i) {
-        if (m_currentLyrics.lines[i].timeMs <= posMs) active = i;
+        if (m_currentLyrics.lines[i].timeMs <= adjMs) active = i;
         else break;
     }
+    if (m_nowPlayingPage) m_nowPlayingPage->setActiveLyricLine(active);
     if (active == m_sidebarActiveLyric) return;
 
     if (m_sidebarActiveLyric >= 0 && m_sidebarActiveLyric < m_sidebarLyricsList->count()) {
@@ -5239,7 +5339,9 @@ void MainWindow::setupMenuBar() {
     });
     connect(toolsMenu->addAction("Identify Tracks (AcoustID Fingerprint)..."), &QAction::triggered, this, [this]() { openAcoustIdDialog(); });
     connect(toolsMenu->addAction("Analyze BPM (Tempo)..."), &QAction::triggered, this, [this]() { openBpmAnalyzer(); });
-    connect(toolsMenu->addAction("Library Health & Duplicate Finder..."), &QAction::triggered, this, &MainWindow::openLibraryHealthDialog);
+    connect(toolsMenu->addAction("Quick Command Palette (Ctrl+K)..."), &QAction::triggered, this, &MainWindow::openCommandPalette);
+    connect(toolsMenu->addAction("Duplicate Track Finder & Quality Comparator..."), &QAction::triggered, this, &MainWindow::openDuplicateFinder);
+    connect(toolsMenu->addAction("Library Health & Missing Tracks..."), &QAction::triggered, this, &MainWindow::openLibraryHealthDialog);
     connect(toolsMenu->addAction("Auto-Rate Tracks (Smart Rating Engine)..."), &QAction::triggered, this, &MainWindow::openAutoRateDialog);
     connect(toolsMenu->addAction("Playlist Mixer..."), &QAction::triggered, this, &MainWindow::openPlaylistMixerDialog);
     connect(toolsMenu->addAction("Synced Lyrics Editor..."), &QAction::triggered, this, &MainWindow::openLyricsEditor);
@@ -6440,6 +6542,7 @@ void MainWindow::activateInbox() {
         m_trackTable->setActiveStaticPlaylistId(QString());
         m_trackTable->setInboxMode(true);
     }
+    if (m_albumGrid) m_albumGrid->setInboxMode(true);
     closeAlbumDrawer();
 
     QSettings s("Honeycomb", "Honeycomb");
@@ -6537,6 +6640,7 @@ void MainWindow::setupShortcuts() {
     });
     addSc("theater_mode", "F11", [this]() { enterTheaterMode(); });
     addSc("mini_player", "Ctrl+Shift+M", [this]() { enterMiniPlayer(); });
+    addSc("command_palette", "Ctrl+K", [this]() { openCommandPalette(); });
 }
 
 void MainWindow::reloadShortcuts() {
@@ -7439,6 +7543,215 @@ void MainWindow::assignCustomTagToTracks(const QVector<Track>& tracks) {
     m_db.setCustomTagForPaths(paths, tagName, val.trimmed());
     refreshCurrentView(true);
     updateStatusSelection(QString("Set custom tag \"%1\" on %2 track(s)").arg(tagName).arg(tracks.size()));
+}
+
+void MainWindow::openCommandPalette() {
+    CommandPaletteDialog dlg(&m_db, m_collections, m_playlists, this);
+    if (dlg.exec() != QDialog::Accepted) return;
+    const auto res = dlg.selectedResult();
+    switch (res.type) {
+    case CommandPaletteDialog::ResultType::Action:
+        if (res.id == "theater") enterTheaterMode();
+        else if (res.id == "duplicates") openDuplicateFinder();
+        else if (res.id == "radio") {
+            if (m_queueIndex >= 0 && m_queueIndex < m_queue.size()) playMoreLikeThis(m_queue[m_queueIndex]);
+        } else if (res.id == "stats") {
+            if (m_statsPage && m_viewStack) {
+                m_statsPage->refresh();
+                m_viewStack->setCurrentWidget(m_statsPage);
+            }
+        } else if (res.id == "inbox") activateInbox();
+        else if (res.id == "scan_inbox") onScanFolderToInbox();
+        else if (res.id == "rescan") {
+            const QStringList folders = m_db.libraryFolders();
+            if (!folders.isEmpty()) m_scanner->startScan(folders);
+        } else if (res.id == "eq") openEqualizer();
+        else if (res.id == "export_catalog") exportLibraryReport();
+        else if (res.id == "web_remote") toggleWebRemote();
+        else if (res.id == "settings") openAppearanceDialog();
+        break;
+    case CommandPaletteDialog::ResultType::CollectionItem:
+        activateCollection(res.id);
+        break;
+    case CommandPaletteDialog::ResultType::PlaylistItem:
+        activatePlaylist(res.id);
+        break;
+    case CommandPaletteDialog::ResultType::AlbumItem: {
+        const auto tracks = m_db.queryTracks(RuleGroup{}, QString(), SortOrder::AlbumArtistYear,
+                                             res.album.album, res.album.albumArtist);
+        if (!tracks.isEmpty()) playQueue(tracks, 0);
+        break;
+    }
+    case CommandPaletteDialog::ResultType::TrackItem:
+        if (!res.track.path.isEmpty()) playQueue({res.track}, 0);
+        break;
+    case CommandPaletteDialog::ResultType::None:
+        break;
+    }
+}
+
+void MainWindow::openDuplicateFinder() {
+    DuplicateFinderDialog dlg(&m_db, this);
+    dlg.exec();
+    if (dlg.libraryModified()) {
+        loadCollectionsSidebar();
+        refreshCurrentView(true);
+        if (m_scanStatusLabel) m_scanStatusLabel->setText(QString("%1 tracks in library").arg(m_db.trackCount()));
+    }
+}
+
+QStringList MainWindow::findAlbumExtraFiles(const QString& sampleTrackPath) const {
+    QStringList out;
+    if (sampleTrackPath.isEmpty() || sampleTrackPath.startsWith("cue://") ||
+        sampleTrackPath.startsWith("http", Qt::CaseInsensitive)) {
+        return out;
+    }
+    QString realPath = sampleTrackPath;
+    const int cuePos = realPath.indexOf("#cue=");
+    if (cuePos > 0) realPath = realPath.left(cuePos);
+
+    const QDir albumDir = QFileInfo(realPath).absoluteDir();
+    if (!albumDir.exists()) return out;
+
+    const QStringList filters = {"*.pdf", "*.txt", "*.log", "*.nfo", "*.md"};
+    QSet<QString> seen;
+    auto collect = [&](const QDir& d) {
+        if (!d.exists()) return;
+        for (const QFileInfo& fi : d.entryInfoList(filters, QDir::Files, QDir::Name)) {
+            const QString abs = fi.absoluteFilePath();
+            if (!seen.contains(abs)) {
+                seen.insert(abs);
+                out.append(abs);
+            }
+        }
+    };
+    collect(albumDir);
+    // Also check parent folder if track lives inside a CD 1 / Disc 1 subfolder
+    const QString dn = albumDir.dirName();
+    if (dn.contains("cd", Qt::CaseInsensitive) || dn.contains("disc", Qt::CaseInsensitive) ||
+        dn.contains("disk", Qt::CaseInsensitive)) {
+        QDir parentDir = albumDir;
+        if (parentDir.cdUp()) collect(parentDir);
+    }
+    return out;
+}
+
+void MainWindow::openBookletOrNotes(const QStringList& files) {
+    if (files.isEmpty()) return;
+
+    // Separate PDFs from text/log files
+    QString selected = files.first();
+    if (files.size() > 1) {
+        QStringList labels;
+        for (const QString& f : files) labels.append(QFileInfo(f).fileName());
+        bool ok = false;
+        const QString chosen = QInputDialog::getItem(
+            this, "Album Booklet / Liner Notes / Rip Logs",
+            "Choose a file to open:", labels, 0, false, &ok);
+        if (!ok) return;
+        const int idx = labels.indexOf(chosen);
+        if (idx >= 0 && idx < files.size()) selected = files[idx];
+    }
+
+    const QFileInfo fi(selected);
+    if (fi.suffix().compare("pdf", Qt::CaseInsensitive) == 0) {
+        QDesktopServices::openUrl(QUrl::fromLocalFile(selected));
+        return;
+    }
+
+    QFile f(selected);
+    if (!f.open(QIODevice::ReadOnly)) {
+        QMessageBox::warning(this, "Cannot Open File", QString("Unable to read:\n%1").arg(selected));
+        return;
+    }
+    const QString content = QString::fromUtf8(f.readAll());
+
+    QDialog dlg(this);
+    dlg.setWindowTitle(QString("Liner Notes / Log — %1").arg(fi.fileName()));
+    dlg.resize(760, 560);
+    auto* lay = new QVBoxLayout(&dlg);
+    auto* pathLbl = new QLabel(selected, &dlg);
+    pathLbl->setStyleSheet("color: #8c92a4; font-size: 11px;");
+    pathLbl->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    auto* viewer = new QPlainTextEdit(&dlg);
+    viewer->setReadOnly(true);
+    viewer->setPlainText(content);
+    viewer->setStyleSheet("font-family: monospace; font-size: 12px; background: #14161e; color: #e6e9f2;");
+    auto* btns = new QHBoxLayout();
+    auto* openExtBtn = new QPushButton("Open in External App", &dlg);
+    auto* closeBtn = new QPushButton("Close", &dlg);
+    connect(openExtBtn, &QPushButton::clicked, &dlg, [selected]() {
+        QDesktopServices::openUrl(QUrl::fromLocalFile(selected));
+    });
+    connect(closeBtn, &QPushButton::clicked, &dlg, &QDialog::accept);
+    btns->addWidget(openExtBtn);
+    btns->addStretch();
+    btns->addWidget(closeBtn);
+    lay->addWidget(pathLbl);
+    lay->addWidget(viewer, 1);
+    lay->addLayout(btns);
+    dlg.exec();
+}
+
+void MainWindow::startSmartRadioFromAlbum(const Album& album) {
+    Collection active;
+    if (!m_viewingInbox) {
+        for (const auto& c : m_collections) {
+            if (c.id == m_activeCollectionId) {
+                active = c;
+                break;
+            }
+        }
+    }
+    const auto tracks = queryTracksForAlbum(active, album);
+    if (!tracks.isEmpty()) {
+        playMoreLikeThis(tracks.first());
+    }
+}
+
+void MainWindow::saveShiftedLrcOffset(int64_t offsetMs) {
+    if (m_queueIndex < 0 || m_queueIndex >= m_queue.size()) return;
+    if (!m_currentLyrics.isSynced || m_currentLyrics.lines.isEmpty()) return;
+
+    const Track& t = m_queue[m_queueIndex];
+    if (t.path.isEmpty() || t.path.startsWith("cue://") || t.path.contains("#cue=") ||
+        t.path.startsWith("http", Qt::CaseInsensitive)) {
+        QMessageBox::warning(this, "Cannot Save .lrc", "Synced .lrc files can only be saved for local audio files.");
+        return;
+    }
+
+    const QFileInfo fi(t.path);
+    const QString lrcPath = fi.absoluteDir().filePath(fi.completeBaseName() + ".lrc");
+
+    QStringList outLines;
+    for (auto& ln : m_currentLyrics.lines) {
+        ln.timeMs = qMax<int64_t>(0, ln.timeMs - offsetMs);
+        const int64_t totalCs = ln.timeMs / 10;
+        const int64_t mins = totalCs / 6000;
+        const int64_t secs = (totalCs / 100) % 60;
+        const int64_t cs = totalCs % 100;
+        outLines.append(QString("[%1:%2.%3]%4")
+                            .arg(mins, 2, 10, QChar('0'))
+                            .arg(secs, 2, 10, QChar('0'))
+                            .arg(cs, 2, 10, QChar('0'))
+                            .arg(ln.text));
+    }
+
+    QFile outFile(lrcPath);
+    if (!outFile.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
+        QMessageBox::warning(this, "Save Failed", QString("Could not write %1").arg(lrcPath));
+        return;
+    }
+    outFile.write(outLines.join('\n').toUtf8());
+    outFile.close();
+
+    m_lyricsOffsetMs = 0;
+    if (m_nowPlayingPage) m_nowPlayingPage->resetLyricsOffset();
+    if (m_theater) {
+        m_theater->setLyricsOffsetMs(0);
+        m_theater->setTrack(t, m_currentLyrics);
+    }
+    updateStatusSelection(QString("Saved shifted lyrics timing to %1").arg(QFileInfo(lrcPath).fileName()));
 }
 
 } // namespace honeycomb

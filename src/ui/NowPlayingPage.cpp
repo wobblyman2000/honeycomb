@@ -60,8 +60,17 @@ NowPlayingPage::NowPlayingPage(Database* db, ArtCache* artCache, QWidget* parent
     m_techLabel = new QLabel("", heroBox);
     m_techLabel->setStyleSheet("font-size: 11px; color: #7e8699; border: none; background: transparent;");
 
+    auto* ratingRow = new QHBoxLayout();
+    ratingRow->setSpacing(10);
     m_ratingWidget = new StarRatingWidget(heroBox);
     connect(m_ratingWidget, &StarRatingWidget::ratingChanged, this, &NowPlayingPage::ratingChangedRequested);
+    m_bookletBtn = new QPushButton("📖 Booklet / Liner Notes", heroBox);
+    m_bookletBtn->setVisible(false);
+    m_bookletBtn->setStyleSheet("padding: 3px 10px; font-size: 11px;");
+    connect(m_bookletBtn, &QPushButton::clicked, this, &NowPlayingPage::openBookletRequested);
+    ratingRow->addWidget(m_ratingWidget);
+    ratingRow->addWidget(m_bookletBtn);
+    ratingRow->addStretch();
 
     m_queueSummaryLabel = new QLabel("Queue: 0 tracks", heroBox);
     m_queueSummaryLabel->setStyleSheet("font-size: 12px; color: #9aa0b0; border: none; background: transparent;");
@@ -71,7 +80,7 @@ NowPlayingPage::NowPlayingPage(Database* db, ArtCache* artCache, QWidget* parent
     infoCol->addWidget(m_albumLabel);
     infoCol->addWidget(m_techLabel);
     infoCol->addSpacing(4);
-    infoCol->addWidget(m_ratingWidget);
+    infoCol->addLayout(ratingRow);
     infoCol->addStretch();
     infoCol->addWidget(m_queueSummaryLabel);
     heroLayout->addLayout(infoCol, 1);
@@ -141,9 +150,42 @@ NowPlayingPage::NowPlayingPage(Database* db, ArtCache* artCache, QWidget* parent
     auto* lyrLay = new QVBoxLayout(lyrPage);
     m_lyricsStatus = new QLabel("Lyrics will appear here when playing.", lyrPage);
     m_lyricsStatus->setStyleSheet("color: #8c92a4; font-size: 11px;");
+
+    m_lyricsOffsetBar = new QWidget(lyrPage);
+    auto* offLay = new QHBoxLayout(m_lyricsOffsetBar);
+    offLay->setContentsMargins(0, 0, 0, 0);
+    offLay->setSpacing(4);
+    auto* earlierBtn = new QPushButton("-0.5s", m_lyricsOffsetBar);
+    auto* resetOffBtn = new QPushButton("0.0s", m_lyricsOffsetBar);
+    auto* laterBtn = new QPushButton("+0.5s", m_lyricsOffsetBar);
+    auto* saveOffBtn = new QPushButton("Save .lrc", m_lyricsOffsetBar);
+    m_lyricsOffsetLabel = new QLabel("Sync: 0.0s", m_lyricsOffsetBar);
+    m_lyricsOffsetLabel->setStyleSheet("color: #f5a623; font-size: 11px; font-weight: 600;");
+    for (QPushButton* b : {earlierBtn, resetOffBtn, laterBtn, saveOffBtn}) {
+        b->setStyleSheet("padding: 2px 7px; font-size: 11px;");
+    }
+    offLay->addWidget(m_lyricsOffsetLabel);
+    offLay->addStretch();
+    offLay->addWidget(earlierBtn);
+    offLay->addWidget(resetOffBtn);
+    offLay->addWidget(laterBtn);
+    offLay->addWidget(saveOffBtn);
+    m_lyricsOffsetBar->setVisible(false);
+
+    connect(earlierBtn, &QPushButton::clicked, this, [this]() { adjustLyricsOffset(-500); });
+    connect(laterBtn, &QPushButton::clicked, this, [this]() { adjustLyricsOffset(500); });
+    connect(resetOffBtn, &QPushButton::clicked, this, [this]() {
+        m_lyricsOffsetMs = 0;
+        adjustLyricsOffset(0);
+    });
+    connect(saveOffBtn, &QPushButton::clicked, this, [this]() {
+        emit saveLyricsOffsetRequested(m_lyricsOffsetMs);
+    });
+
     m_lyricsList = new QListWidget(lyrPage);
     m_lyricsList->setWordWrap(true);
     lyrLay->addWidget(m_lyricsStatus);
+    lyrLay->addWidget(m_lyricsOffsetBar);
     lyrLay->addWidget(m_lyricsList, 1);
     rightTabs->addTab(lyrPage, "Lyrics");
 
@@ -279,10 +321,33 @@ void NowPlayingPage::updateQueue(const QVector<Track>& queue, int currentIndex) 
             .arg(formatDurationMs(totalMs), formatDurationMs(remainingMs)));
 }
 
+void NowPlayingPage::setBookletAvailable(bool available, int count) {
+    if (!m_bookletBtn) return;
+    m_bookletBtn->setVisible(available);
+    if (available) {
+        m_bookletBtn->setText(count > 1 ? QString("📖 Booklet / Notes (%1)").arg(count) : QStringLiteral("📖 Booklet / Liner Notes"));
+    }
+}
+
+void NowPlayingPage::resetLyricsOffset() {
+    m_lyricsOffsetMs = 0;
+    if (m_lyricsOffsetLabel) m_lyricsOffsetLabel->setText("Sync: 0.0s");
+}
+
+void NowPlayingPage::adjustLyricsOffset(int64_t deltaMs) {
+    m_lyricsOffsetMs += deltaMs;
+    if (m_lyricsOffsetLabel) {
+        const double sec = m_lyricsOffsetMs / 1000.0;
+        m_lyricsOffsetLabel->setText(QString("Sync: %1%2s").arg(sec > 0 ? "+" : "").arg(sec, 0, 'f', 1));
+    }
+    emit lyricsOffsetChangedRequested(m_lyricsOffsetMs);
+}
+
 void NowPlayingPage::setLyrics(const LyricsData& lyrics, const QString& statusText) {
     m_lyricsList->clear();
     m_activeLyricLine = -1;
     m_lyricsStatus->setText(statusText);
+    if (m_lyricsOffsetBar) m_lyricsOffsetBar->setVisible(lyrics.isSynced && !lyrics.lines.isEmpty());
 
     for (const auto& line : lyrics.lines) {
         auto* it = new QListWidgetItem(line.text.isEmpty() ? "♪" : line.text);

@@ -275,6 +275,21 @@ StatsHistoryPage::StatsHistoryPage(Database* db, QWidget* parent)
     gemsLay->addWidget(m_forgottenTable, 1);
     tabs->addTab(gemsTab, "Forgotten Gems");
 
+    // Tab 5: Year in Review (12-month listening activity & yearly summary)
+    auto* yearTab = new QWidget(tabs);
+    auto* yearLay = new QVBoxLayout(yearTab);
+    yearLay->setContentsMargins(6, 8, 6, 6);
+    yearLay->setSpacing(10);
+    m_yearSummaryLabel = new QLabel("Listening Year in Review", yearTab);
+    m_yearSummaryLabel->setWordWrap(true);
+    m_yearSummaryLabel->setStyleSheet(
+        "background: #1a1c24; border: 1px solid #2b2f3f; border-radius: 6px; "
+        "padding: 12px; color: #e8ebf4; font-size: 13px;");
+    m_monthlyChart = new BarChartWidget("Monthly Listening Activity (Last 12 Months)", QColor("#f5a623"), yearTab);
+    yearLay->addWidget(m_yearSummaryLabel);
+    yearLay->addWidget(m_monthlyChart, 1);
+    tabs->addTab(yearTab, "Year in Review");
+
     root->addWidget(tabs, 1);
 
     connect(m_periodCombo, &QComboBox::currentIndexChanged, this, [this](int) { refresh(); });
@@ -385,7 +400,7 @@ void StatsHistoryPage::refresh() {
             if (!g.isEmpty()) ++genCounts[g];
         }
 
-        if (t.rating >= 8 && (t.lastPlayed == 0 || t.lastPlayed < sixMonthsAgo)) {
+        if ((t.rating >= 8 || t.isLoved) && (t.lastPlayed == 0 || t.lastPlayed < sixMonthsAgo)) {
             m_forgottenGems.append(t);
         }
     }
@@ -404,7 +419,65 @@ void StatsHistoryPage::refresh() {
     if (auto* c = static_cast<BarChartWidget*>(m_decadeChart)) c->setItems(toSortedPairs(decCounts), n);
     if (auto* c = static_cast<BarChartWidget*>(m_genreChart)) c->setItems(toSortedPairs(genCounts), n);
 
+    // Year in Review: aggregate last 12 months of listening history
+    {
+        const QDate today = QDate::currentDate();
+        QVector<QPair<QString, int>> monthBuckets;
+        QHash<QString, int> monthIndex;
+        for (int m = 11; m >= 0; --m) {
+            const QDate d = today.addMonths(-m);
+            const QString key = d.toString("yyyy-MM");
+            monthIndex.insert(key, monthBuckets.size());
+            monthBuckets.append({d.toString("MMM yyyy"), 0});
+        }
+        const auto yearHist = m_db->queryPlayHistory(5000);
+        int yearPlays = 0;
+        int64_t yearMs = 0;
+        QHash<QString, int> yearArtistPlays;
+        QHash<QString, int> yearAlbumPlays;
+        for (const auto& e : yearHist) {
+            const QDate d = QDateTime::fromSecsSinceEpoch(e.playedAt).date();
+            const QString key = d.toString("yyyy-MM");
+            auto it = monthIndex.constFind(key);
+            if (it != monthIndex.constEnd()) {
+                monthBuckets[it.value()].second++;
+                ++yearPlays;
+                yearMs += e.track.durationMs;
+                if (!e.track.artist.isEmpty()) ++yearArtistPlays[e.track.artist];
+                if (!e.track.album.isEmpty()) ++yearAlbumPlays[e.track.album];
+            }
+        }
+        QString topArt = "—";
+        int topArtCnt = 0;
+        for (auto it = yearArtistPlays.begin(); it != yearArtistPlays.end(); ++it) {
+            if (it.value() > topArtCnt) { topArtCnt = it.value(); topArt = it.key(); }
+        }
+        QString topAlb = "—";
+        int topAlbCnt = 0;
+        for (auto it = yearAlbumPlays.begin(); it != yearAlbumPlays.end(); ++it) {
+            if (it.value() > topAlbCnt) { topAlbCnt = it.value(); topAlb = it.key(); }
+        }
+        if (m_yearSummaryLabel) {
+            m_yearSummaryLabel->setText(
+                QString("<b>Last 12 Months Summary:</b>  %1 plays  •  %2 listened  •  "
+                        "Top Artist: <span style='color:#f5a623'>%3</span> (%4)  •  "
+                        "Top Album: <span style='color:#f5a623'>%5</span> (%6)")
+                    .arg(yearPlays)
+                    .arg(formatHoursMins(yearMs))
+                    .arg(topArt.toHtmlEscaped())
+                    .arg(topArtCnt)
+                    .arg(topAlb.toHtmlEscaped())
+                    .arg(topAlbCnt));
+        }
+        // BarChartWidget displays up to 9 rows; show the 9 most recent months
+        QVector<QPair<QString, int>> recent9 = monthBuckets.size() > 9 ? monthBuckets.mid(monthBuckets.size() - 9) : monthBuckets;
+        if (auto* c = static_cast<BarChartWidget*>(m_monthlyChart)) {
+            c->setItems(recent9, qMax(1, yearPlays));
+        }
+    }
+
     std::sort(m_forgottenGems.begin(), m_forgottenGems.end(), [](const Track& a, const Track& b) {
+        if (a.isLoved != b.isLoved) return a.isLoved;
         if (a.rating != b.rating) return a.rating > b.rating;
         return a.lastPlayed < b.lastPlayed;
     });
@@ -417,7 +490,8 @@ void StatsHistoryPage::refresh() {
         m_forgottenTable->setItem(i, 0, new QTableWidgetItem(t.title));
         m_forgottenTable->setItem(i, 1, new QTableWidgetItem(t.artist));
         m_forgottenTable->setItem(i, 2, new QTableWidgetItem(t.album));
-        m_forgottenTable->setItem(i, 3, new QTableWidgetItem(formatStarRating(t.rating)));
+        m_forgottenTable->setItem(i, 3, new QTableWidgetItem(
+            (t.isLoved ? QString("❤ ") : QString()) + formatStarRating(t.rating)));
         m_forgottenTable->setItem(i, 4, new QTableWidgetItem(
             t.lastPlayed > 0 ? QDateTime::fromSecsSinceEpoch(t.lastPlayed).toString("yyyy-MM-dd") : "Never"));
     }

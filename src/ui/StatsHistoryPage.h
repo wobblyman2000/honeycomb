@@ -44,6 +44,8 @@ private:
     QWidget* m_decadeChart = nullptr;
     QWidget* m_genreChart = nullptr;
     QWidget* m_bitrateChart = nullptr;
+    QWidget* m_monthlyChart = nullptr;
+    QLabel* m_yearSummaryLabel = nullptr;
 
     QVector<Database::HistoryEntry> m_history;
     QVector<Track> m_forgottenGems;

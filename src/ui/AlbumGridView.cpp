@@ -441,16 +441,20 @@ void AlbumGridView::contextMenuEvent(QContextMenuEvent* event) {
 
     QAction* editTagsAct = menu.addAction(multi ? QString("Edit Tags (%1 Albums)...").arg(sel.size()) : QStringLiteral("Edit Album Tags..."));
     QAction* combineAct = multi ? menu.addAction(QString("Combine %1 Albums into Multi-Disc Album...").arg(sel.size())) : nullptr;
+    QAction* promoteAct = m_inboxMode
+        ? menu.addAction(multi ? QString("Promote %1 Albums to Library").arg(sel.size()) : QStringLiteral("Promote Album to Library"))
+        : nullptr;
+    QAction* radioAct = !multi ? menu.addAction(QString("📻 Start Smart Radio from \"%1\"").arg(a->album)) : nullptr;
     QMenu* toolsMenu = menu.addMenu("Tools");
     QAction* autoTagAct = toolsMenu->addAction("Auto-Tag & Fetch Art (MusicBrainz)...");
     QAction* autoTagFileAct = toolsMenu->addAction("Auto-Tag from Filename...");
-    QAction* batchTagAct = toolsMenu->addAction("Batch Tag Tools (Find/Replace & Case)...");
-    QAction* customTagAct = toolsMenu->addAction("Set Custom Tag...");
+    QAction* batchTagAct = toolsMenu->addAction(multi ? QString("Batch Tag Tools (%1 Albums)...").arg(sel.size()) : QStringLiteral("Batch Tag Tools (Find/Replace & Case)..."));
+    QAction* customTagAct = toolsMenu->addAction(multi ? QString("Set Custom Tag (%1 Albums)...").arg(sel.size()) : QStringLiteral("Set Custom Tag..."));
     QAction* coverArtAct = toolsMenu->addAction("Search Cover Art Online...");
     toolsMenu->addSeparator();
-    QAction* organizeAct = toolsMenu->addAction("Auto-Organize Files (Rename / Move)...");
-    QAction* convertAct = toolsMenu->addAction("Convert Audio Format (ffmpeg)...");
-    QAction* rgAct = toolsMenu->addAction("Analyze Volume (ReplayGain)...");
+    QAction* organizeAct = toolsMenu->addAction(multi ? QString("Auto-Organize Files (%1 Albums)...").arg(sel.size()) : QStringLiteral("Auto-Organize Files (Rename / Move)..."));
+    QAction* convertAct = toolsMenu->addAction(multi ? QString("Convert Audio Format (%1 Albums)...").arg(sel.size()) : QStringLiteral("Convert Audio Format (ffmpeg)..."));
+    QAction* rgAct = toolsMenu->addAction(multi ? QString("Analyze Volume / ReplayGain (%1 Albums)...").arg(sel.size()) : QStringLiteral("Analyze Volume (ReplayGain)..."));
 
     QMenu* typeMenu = menu.addMenu("Set Album Type");
     QStringList presets = {
@@ -511,22 +515,31 @@ void AlbumGridView::contextMenuEvent(QContextMenuEvent* event) {
         else emit editAlbumTagsRequested(*a);
     } else if (combineAct && chosen == combineAct) {
         emit combineAlbumsRequested(sel);
+    } else if (promoteAct && chosen == promoteAct) {
+        emit promoteAlbumsFromInboxRequested(sel);
+    } else if (radioAct && chosen == radioAct) {
+        emit startRadioFromAlbumRequested(*a);
     } else if (chosen == autoTagAct) {
         emit autoTagAlbumRequested(*a);
     } else if (chosen == autoTagFileAct) {
         emit autoTagFromFilenameAlbumRequested(*a);
     } else if (chosen == batchTagAct) {
-        emit batchTagToolsAlbumRequested(*a);
+        if (multi) emit batchTagToolsAlbumsRequested(sel);
+        else emit batchTagToolsAlbumRequested(*a);
     } else if (chosen == customTagAct) {
-        emit setCustomTagAlbumRequested(*a);
+        if (multi) emit setCustomTagAlbumsRequested(sel);
+        else emit setCustomTagAlbumRequested(*a);
     } else if (chosen == organizeAct) {
-        emit organizeAlbumRequested(*a);
+        if (multi) emit organizeAlbumsRequested(sel);
+        else emit organizeAlbumRequested(*a);
     } else if (chosen == convertAct) {
-        emit convertAlbumRequested(*a);
+        if (multi) emit convertAlbumsRequested(sel);
+        else emit convertAlbumRequested(*a);
     } else if (chosen == coverArtAct) {
         emit searchCoverArtRequested(*a);
     } else if (chosen == rgAct) {
-        emit analyzeReplayGainAlbumRequested(*a);
+        if (multi) emit analyzeReplayGainAlbumsRequested(sel);
+        else emit analyzeReplayGainAlbumRequested(*a);
     } else if (openFolderAct && chosen == openFolderAct) {
         QDesktopServices::openUrl(QUrl::fromLocalFile(QFileInfo(a->firstTrackPath).absolutePath()));
     } else if (chosen == customTypeAct) {

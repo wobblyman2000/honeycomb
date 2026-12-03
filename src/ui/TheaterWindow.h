@@ -26,6 +26,9 @@ public:
     void setFanartBackdrop(const QPixmap& fanart);
     void setPlaybackState(AudioEngine::State state);
     void setPositionSeconds(double posSec, double durSec);
+    void setLyricsOffsetMs(int64_t offsetMs) { m_lyricsOffsetMs = offsetMs; }
+
+    enum class VisualMode { Off = 0, CircularSpectrum, AuroraWaves, Starfield, Oscilloscope };
 
     static QString artistLogosDir();
     static QPixmap findArtistLogo(const QString& artistName, const QString& sampleTrackPath = QString());
@@ -46,11 +49,14 @@ private:
     void updateActiveLyric(int64_t posMs);
     void loadSlideshowForTrack(const Track& track);
     void advanceSlideshow();
+    void cycleVisualMode();
+    void updateVisualButtonLabel();
 
     ArtCache* m_artCache = nullptr;
     QPixmap m_blurredBg;
     QPixmap m_slideshowBg;
 
+    QPushButton* m_visualBtn = nullptr;
     QPushButton* m_slideshowBtn = nullptr;
     QLabel* m_logoLabel = nullptr;
     QLabel* m_artLabel = nullptr;
@@ -66,10 +72,15 @@ private:
     QLabel* m_timeLabel = nullptr;
 
     QTimer* m_slideshowTimer = nullptr;
+    QTimer* m_visualTimer = nullptr;
     QStringList m_slideshowPaths;
     int m_slideshowIdx = 0;
 
+    VisualMode m_visualMode = VisualMode::Off;
+    double m_visualPhase = 0.0;
+    bool m_isPlaying = false;
     LyricsData m_lyrics;
+    int64_t m_lyricsOffsetMs = 0;
     int m_activeLyricRow = -1;
     double m_durationSec = 0.0;
     bool m_userSeeking = false;

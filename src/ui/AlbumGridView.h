@@ -78,6 +78,7 @@ public:
     static bool squareCovers();
     void setAvailableAlbumTypes(const QStringList& types) { m_customAlbumTypes = types; }
     void setAvailablePlaylists(const QVector<QPair<QString, QString>>& playlists) { m_playlists = playlists; }
+    void setInboxMode(bool inbox) { m_inboxMode = inbox; }
     QVector<Album> selectedAlbums() const;
 
 signals:
@@ -90,6 +91,8 @@ signals:
     void albumsQueueRequested(const QVector<honeycomb::Album>& albums);
     void editAlbumsTagsRequested(const QVector<honeycomb::Album>& albums);
     void combineAlbumsRequested(const QVector<honeycomb::Album>& albums);
+    void promoteAlbumsFromInboxRequested(const QVector<honeycomb::Album>& albums);
+    void startRadioFromAlbumRequested(const honeycomb::Album& album);
     void albumsAddToPlaylistRequested(const QVector<honeycomb::Album>& albums, const QString& playlistId);
     void albumsAddToNewPlaylistRequested(const QVector<honeycomb::Album>& albums);
     void findArtistRequested(const QString& artist);
@@ -98,11 +101,16 @@ signals:
     void autoTagAlbumRequested(const honeycomb::Album& album);
     void autoTagFromFilenameAlbumRequested(const honeycomb::Album& album);
     void batchTagToolsAlbumRequested(const honeycomb::Album& album);
+    void batchTagToolsAlbumsRequested(const QVector<honeycomb::Album>& albums);
     void setCustomTagAlbumRequested(const honeycomb::Album& album);
+    void setCustomTagAlbumsRequested(const QVector<honeycomb::Album>& albums);
     void organizeAlbumRequested(const honeycomb::Album& album);
+    void organizeAlbumsRequested(const QVector<honeycomb::Album>& albums);
     void convertAlbumRequested(const honeycomb::Album& album);
+    void convertAlbumsRequested(const QVector<honeycomb::Album>& albums);
     void searchCoverArtRequested(const honeycomb::Album& album);
     void analyzeReplayGainAlbumRequested(const honeycomb::Album& album);
+    void analyzeReplayGainAlbumsRequested(const QVector<honeycomb::Album>& albums);
     void albumAddToPlaylistRequested(const honeycomb::Album& album, const QString& playlistId);
     void albumAddToNewPlaylistRequested(const honeycomb::Album& album);
     void artworkSizeChanged(int newSizePx);
@@ -117,6 +125,7 @@ private:
     AlbumGridModel* m_model = nullptr;
     int m_artSize = 200;
     bool m_showHeaders = false;
+    bool m_inboxMode = false;
     QStringList m_customAlbumTypes;
     QVector<QPair<QString, QString>> m_playlists;
 };

@@ -10,8 +10,10 @@
 #include <QPainterPath>
 #include <QRegularExpression>
 #include <QSet>
+#include <QSettings>
 #include <QStandardPaths>
 #include <QVBoxLayout>
+#include <cmath>
 
 namespace honeycomb {
 
@@ -127,6 +129,11 @@ TheaterWindow::TheaterWindow(ArtCache* artCache, QWidget* parent)
     auto* topBar = new QHBoxLayout();
     auto* badge = new QLabel("THEATER MODE", this);
     badge->setStyleSheet("font-size: 11px; font-weight: 800; letter-spacing: 2px; color: #f5a623;");
+    m_visualBtn = new QPushButton("Visuals: Off", this);
+    m_visualBtn->setToolTip("Cycle reactive visualizer mode (V): Off / Circular / Aurora / Starfield / Oscilloscope");
+    m_visualBtn->setStyleSheet("background: rgba(24,25,32,0.72); border: 1px solid #3c3f52; color: #f5a623; padding: 5px 12px; font-size: 11px; font-weight: 600;");
+    connect(m_visualBtn, &QPushButton::clicked, this, &TheaterWindow::cycleVisualMode);
+
     m_slideshowBtn = new QPushButton("", this);
     m_slideshowBtn->setVisible(false);
     m_slideshowBtn->setToolTip("Click to advance to the next slideshow picture");
@@ -137,6 +144,7 @@ TheaterWindow::TheaterWindow(ArtCache* artCache, QWidget* parent)
     exitBtn->setStyleSheet("background: rgba(24,25,32,0.75); border: 1px solid #3c3f52; padding: 6px 14px;");
     topBar->addWidget(badge);
     topBar->addStretch();
+    topBar->addWidget(m_visualBtn);
     topBar->addWidget(m_slideshowBtn);
     topBar->addWidget(exitBtn);
     root->addLayout(topBar);
@@ -225,6 +233,22 @@ TheaterWindow::TheaterWindow(ArtCache* artCache, QWidget* parent)
     m_slideshowTimer = new QTimer(this);
     m_slideshowTimer->setInterval(10000); // Rotate every 10 seconds
     connect(m_slideshowTimer, &QTimer::timeout, this, &TheaterWindow::advanceSlideshow);
+
+    m_visualTimer = new QTimer(this);
+    m_visualTimer->setInterval(33); // ~30 FPS procedural visuals
+    connect(m_visualTimer, &QTimer::timeout, this, [this]() {
+        if (m_visualMode != VisualMode::Off && isVisible()) {
+            m_visualPhase += m_isPlaying ? 0.055 : 0.012;
+            update();
+        }
+    });
+    {
+        QSettings s("Honeycomb", "Honeycomb");
+        const int vm = qBound(0, s.value("ui/theater/visualMode", 0).toInt(), 4);
+        m_visualMode = static_cast<VisualMode>(vm);
+        updateVisualButtonLabel();
+        if (m_visualMode != VisualMode::Off) m_visualTimer->start();
+    }
 
     connect(exitBtn, &QPushButton::clicked, this, &TheaterWindow::exitRequested);
     connect(m_playPauseBtn, &QPushButton::clicked, this, &TheaterWindow::playPauseRequested);
@@ -356,9 +380,35 @@ void TheaterWindow::setFanartBackdrop(const QPixmap& fanart) {
     update();
 }
 
+void TheaterWindow::cycleVisualMode() {
+    const int next = (static_cast<int>(m_visualMode) + 1) % 5;
+    m_visualMode = static_cast<VisualMode>(next);
+    QSettings s("Honeycomb", "Honeycomb");
+    s.setValue("ui/theater/visualMode", next);
+    updateVisualButtonLabel();
+    if (m_visualMode == VisualMode::Off) {
+        if (m_visualTimer) m_visualTimer->stop();
+    } else {
+        if (m_visualTimer && !m_visualTimer->isActive()) m_visualTimer->start();
+    }
+    update();
+}
+
+void TheaterWindow::updateVisualButtonLabel() {
+    if (!m_visualBtn) return;
+    switch (m_visualMode) {
+    case VisualMode::Off:              m_visualBtn->setText("✦ Visuals: Off"); break;
+    case VisualMode::CircularSpectrum: m_visualBtn->setText("✦ Visuals: Circular"); break;
+    case VisualMode::AuroraWaves:      m_visualBtn->setText("✦ Visuals: Aurora"); break;
+    case VisualMode::Starfield:        m_visualBtn->setText("✦ Visuals: Starfield"); break;
+    case VisualMode::Oscilloscope:     m_visualBtn->setText("✦ Visuals: Scope"); break;
+    }
+}
+
 void TheaterWindow::setPlaybackState(AudioEngine::State state) {
-    m_playPauseBtn->setText(state == AudioEngine::State::Playing ? "⏸" : "▶");
-    if (m_spectrum) m_spectrum->setPlaying(state == AudioEngine::State::Playing);
+    m_isPlaying = (state == AudioEngine::State::Playing);
+    m_playPauseBtn->setText(m_isPlaying ? "⏸" : "▶");
+    if (m_spectrum) m_spectrum->setPlaying(m_isPlaying);
 }
 
 void TheaterWindow::setPositionSeconds(double posSec, double durSec) {
@@ -370,7 +420,7 @@ void TheaterWindow::setPositionSeconds(double posSec, double durSec) {
     }
     m_timeLabel->setText(QString("%1 / %2").arg(formatSec(posSec), formatSec(durSec)));
     if (m_spectrum) m_spectrum->setPositionSeconds(posSec);
-    updateActiveLyric(static_cast<int64_t>(posSec * 1000.0));
+    updateActiveLyric(static_cast<int64_t>(posSec * 1000.0) + m_lyricsOffsetMs);
 }
 
 void TheaterWindow::updateActiveLyric(int64_t posMs) {
@@ -403,6 +453,7 @@ void TheaterWindow::updateActiveLyric(int64_t posMs) {
 
 void TheaterWindow::paintEvent(QPaintEvent*) {
     QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing, true);
     p.fillRect(rect(), QColor("#101116"));
     if (!m_slideshowBg.isNull()) {
         // Aspect-fill crisp slideshow photo with atmospheric dark scrim
@@ -415,6 +466,82 @@ void TheaterWindow::paintEvent(QPaintEvent*) {
         p.drawPixmap(rect(), m_blurredBg);
         p.fillRect(rect(), QColor(12, 13, 18, 188));
     }
+
+    if (m_visualMode != VisualMode::Off) {
+        const double w = width();
+        const double h = height();
+        const double cx = w * 0.5;
+        const double cy = h * 0.5;
+        const double amp = m_isPlaying ? 1.0 : 0.28;
+
+        if (m_visualMode == VisualMode::CircularSpectrum) {
+            const int rays = 72;
+            const double baseR = qMin(w, h) * 0.22;
+            for (int i = 0; i < rays; ++i) {
+                const double ang = (2.0 * M_PI * i) / rays + m_visualPhase * 0.18;
+                const double wave = 0.5 + 0.5 * std::sin(m_visualPhase * 2.4 + i * 0.45) * std::cos(m_visualPhase * 1.1 - i * 0.22);
+                const double len = (24.0 + wave * 120.0) * amp;
+                const QPointF p1(cx + std::cos(ang) * baseR, cy + std::sin(ang) * baseR);
+                const QPointF p2(cx + std::cos(ang) * (baseR + len), cy + std::sin(ang) * (baseR + len));
+                QColor col = QColor::fromHsv((int(i * 5 + m_visualPhase * 24) % 360 + 360) % 360, 210, 245, 130);
+                p.setPen(QPen(col, 3.0, Qt::SolidLine, Qt::RoundCap));
+                p.drawLine(p1, p2);
+            }
+        } else if (m_visualMode == VisualMode::AuroraWaves) {
+            for (int layer = 0; layer < 4; ++layer) {
+                QPainterPath path;
+                const double baseY = h * (0.28 + layer * 0.14);
+                path.moveTo(0, h);
+                for (int x = 0; x <= width(); x += 24) {
+                    const double nx = x / qMax(1.0, w);
+                    const double y = baseY
+                                     + std::sin(nx * 5.0 + m_visualPhase * (0.9 + layer * 0.25) + layer * 1.3) * 52.0 * amp
+                                     + std::cos(nx * 9.0 - m_visualPhase * 0.7 + layer) * 24.0 * amp;
+                    path.lineTo(x, y);
+                }
+                path.lineTo(w, h);
+                path.closeSubpath();
+                QColor c = (layer % 2 == 0) ? QColor(245, 166, 35, 34) : QColor(74, 158, 255, 30);
+                if (layer == 2) c = QColor(168, 85, 247, 28);
+                p.setPen(Qt::NoPen);
+                p.setBrush(c);
+                p.drawPath(path);
+            }
+        } else if (m_visualMode == VisualMode::Starfield) {
+            const int stars = 90;
+            p.setPen(Qt::NoPen);
+            for (int i = 0; i < stars; ++i) {
+                const double seedA = (i * 1.6180339887) * 2.0 * M_PI;
+                const double speed = 0.25 + (i % 7) * 0.08;
+                const double z = std::fmod(m_visualPhase * speed + (i * 0.073), 1.0);
+                const double r = z * z * qMax(w, h) * 0.65;
+                const double sx = cx + std::cos(seedA) * r;
+                const double sy = cy + std::sin(seedA) * r;
+                const double sz = 1.2 + z * 4.5 * amp;
+                QColor col = (i % 4 == 0) ? QColor(245, 186, 75, int(40 + z * 170))
+                                          : QColor(200, 220, 255, int(35 + z * 165));
+                p.setBrush(col);
+                p.drawEllipse(QPointF(sx, sy), sz, sz);
+            }
+        } else if (m_visualMode == VisualMode::Oscilloscope) {
+            for (int ch = 0; ch < 2; ++ch) {
+                QPainterPath wavePath;
+                const double midY = cy + (ch == 0 ? -40.0 : 40.0);
+                for (int x = 0; x <= width(); x += 12) {
+                    const double nx = x / qMax(1.0, w);
+                    const double env = std::sin(nx * M_PI);
+                    const double y = midY + env * amp * (
+                        std::sin(nx * 18.0 + m_visualPhase * 3.1 + ch * 1.4) * 48.0 +
+                        std::sin(nx * 37.0 - m_visualPhase * 2.3) * 22.0);
+                    if (x == 0) wavePath.moveTo(x, y);
+                    else wavePath.lineTo(x, y);
+                }
+                p.setPen(QPen(ch == 0 ? QColor(245, 166, 35, 125) : QColor(86, 182, 255, 115), 2.4));
+                p.setBrush(Qt::NoBrush);
+                p.drawPath(wavePath);
+            }
+        }
+    }
 }
 
 void TheaterWindow::keyPressEvent(QKeyEvent* event) {
@@ -424,6 +551,10 @@ void TheaterWindow::keyPressEvent(QKeyEvent* event) {
     }
     if (event->key() == Qt::Key_Space) {
         emit playPauseRequested();
+        return;
+    }
+    if (event->key() == Qt::Key_V) {
+        cycleVisualMode();
         return;
     }
     QWidget::keyPressEvent(event);

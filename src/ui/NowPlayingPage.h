@@ -9,6 +9,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QPushButton>
 #include <QTableWidget>
 #include <QVector>
 #include <QWidget>
@@ -26,6 +27,8 @@ public:
     void setActiveLyricLine(int lineIndex);
     void setArtistBio(const QString& bioHtml, const QPixmap& artistPhoto);
     void syncRating(int halfStars);
+    void setBookletAvailable(bool available, int count = 0);
+    void resetLyricsOffset();
 
 signals:
     void playQueueIndexRequested(int index);
@@ -37,9 +40,13 @@ signals:
     void ratingChangedRequested(int newHalfStarRating);
     void playNextTrackRequested(const Track& track);
     void enqueueTrackRequested(const Track& track);
+    void lyricsOffsetChangedRequested(int64_t offsetMs);
+    void saveLyricsOffsetRequested(int64_t offsetMs);
+    void openBookletRequested();
 
 private:
     void runQuickSearch(const QString& text);
+    void adjustLyricsOffset(int64_t deltaMs);
 
     Database* m_db = nullptr;
     ArtCache* m_artCache = nullptr;
@@ -50,6 +57,7 @@ private:
     QLabel* m_albumLabel = nullptr;
     QLabel* m_techLabel = nullptr;
     StarRatingWidget* m_ratingWidget = nullptr;
+    QPushButton* m_bookletBtn = nullptr;
     QLabel* m_queueSummaryLabel = nullptr;
 
     QLineEdit* m_quickSearchEdit = nullptr;
@@ -59,6 +67,9 @@ private:
     QTableWidget* m_queueTable = nullptr;
     QListWidget* m_lyricsList = nullptr;
     QLabel* m_lyricsStatus = nullptr;
+    QWidget* m_lyricsOffsetBar = nullptr;
+    QLabel* m_lyricsOffsetLabel = nullptr;
+    int64_t m_lyricsOffsetMs = 0;
     QLabel* m_bioPhotoLabel = nullptr;
     QLabel* m_bioTextLabel = nullptr;
 
