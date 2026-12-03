@@ -143,6 +143,7 @@ void AudioEngine::playFile(const QString& path, double startSec, double stopSec)
     }
 
     const double effectiveStart = m_isCueTrack ? m_cueStartSec : qMax(0.0, startSec);
+    clearAbLoop();
     const QByteArray p = realPath.toUtf8();
     if (effectiveStart > 0.0) {
         const QByteArray startOpt = QString("start=%1").arg(effectiveStart, 0, 'f', 3).toUtf8();
@@ -196,6 +197,7 @@ void AudioEngine::stop() {
     if (!m_mpv) return;
     m_fadeInTimer->stop();
     stopFadeOutDeck();
+    clearAbLoop();
     m_crossfadeTriggered = false;
     m_cueEndTriggered = false;
     applyMpvVolume(m_userVolume);
@@ -230,8 +232,39 @@ void AudioEngine::setReplayGain(ReplayGainMode mode) {
     case ReplayGainMode::Off: val = "no"; break;
     case ReplayGainMode::Track: val = "track"; break;
     case ReplayGainMode::Album: val = "album"; break;
+    case ReplayGainMode::Smart: val = "album"; break;
     }
     mpv_set_property_string(m_mpv, "replaygain", val);
+}
+
+void AudioEngine::applySmartReplayGainContext(bool isSequentialAlbum) {
+    if (m_replayGain != ReplayGainMode::Smart || !m_mpv) return;
+    mpv_set_property_string(m_mpv, "replaygain", isSequentialAlbum ? "album" : "track");
+}
+
+void AudioEngine::setAbLoopA(double sec) {
+    m_abLoopA = qMax(0.0, sec);
+    if (!m_mpv) return;
+    const double target = m_isCueTrack ? (m_cueStartSec + m_abLoopA) : m_abLoopA;
+    mpv_set_property_async(m_mpv, 0, "ab-loop-a", MPV_FORMAT_DOUBLE, const_cast<double*>(&target));
+}
+
+void AudioEngine::setAbLoopB(double sec) {
+    m_abLoopB = qMax(0.0, sec);
+    if (m_abLoopA >= 0.0 && m_abLoopB <= m_abLoopA) {
+        m_abLoopB = m_abLoopA + 1.0;
+    }
+    if (!m_mpv) return;
+    const double target = m_isCueTrack ? (m_cueStartSec + m_abLoopB) : m_abLoopB;
+    mpv_set_property_async(m_mpv, 0, "ab-loop-b", MPV_FORMAT_DOUBLE, const_cast<double*>(&target));
+}
+
+void AudioEngine::clearAbLoop() {
+    m_abLoopA = -1.0;
+    m_abLoopB = -1.0;
+    if (!m_mpv) return;
+    mpv_set_property_string(m_mpv, "ab-loop-a", "no");
+    mpv_set_property_string(m_mpv, "ab-loop-b", "no");
 }
 
 void AudioEngine::setCrossfadeSeconds(int seconds) {

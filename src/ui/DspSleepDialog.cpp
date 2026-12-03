@@ -76,7 +76,8 @@ DspSleepDialog::DspSleepDialog(AudioEngine* audio,
     m_replayGainCombo = new QComboBox(this);
     m_replayGainCombo->addItem("Off", 0);
     m_replayGainCombo->addItem("Track Gain", 1);
-    m_replayGainCombo->addItem("Album Gain (Recommended)", 2);
+    m_replayGainCombo->addItem("Album Gain", 2);
+    m_replayGainCombo->addItem("Smart Gain (Album for Albums, Track for Shuffle/Mix)", 3);
     if (m_audio) {
         m_replayGainCombo->setCurrentIndex(static_cast<int>(m_audio->replayGain()));
     }

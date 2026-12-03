@@ -1676,6 +1676,29 @@ void MainWindow::setupUi() {
     QAction* eqAct = audioMenu->addAction("10-Band Equalizer...");
     connect(eqAct, &QAction::triggered, this, &MainWindow::openEqualizer);
 
+    QMenu* rgMenu = audioMenu->addMenu("ReplayGain Mode");
+    connect(rgMenu, &QMenu::aboutToShow, this, [this, rgMenu]() {
+        rgMenu->clear();
+        auto* grp = new QActionGroup(rgMenu);
+        const int cur = static_cast<int>(m_audio->replayGain());
+        const QVector<QPair<QString, int>> modes = {
+            {"Off", 0},
+            {"Track Gain", 1},
+            {"Album Gain", 2},
+            {"Smart Gain (Auto Album / Track)", 3}
+        };
+        for (const auto& m : modes) {
+            QAction* act = rgMenu->addAction(m.first);
+            act->setCheckable(true);
+            act->setChecked(cur == m.second);
+            grp->addAction(act);
+            connect(act, &QAction::triggered, this, [this, val = m.second]() {
+                m_audio->setReplayGain(static_cast<AudioEngine::ReplayGainMode>(val));
+                QSettings("Honeycomb", "Honeycomb").setValue("audio/replayGain", val);
+            });
+        }
+    });
+
     audioMenu->addSeparator();
     QMenu* outDevMenu = audioMenu->addMenu("Output Device");
     connect(outDevMenu, &QMenu::aboutToShow, this, [this, outDevMenu]() {
@@ -2516,7 +2539,37 @@ void MainWindow::setupUi() {
     connect(m_playPauseBtn, &QPushButton::clicked, this, &MainWindow::activeTogglePause);
     connect(nextBtn, &QPushButton::clicked, this, &MainWindow::playNext);
     connect(prevBtn, &QPushButton::clicked, this, &MainWindow::playPrev);
-    connect(m_shuffleBtn, &QPushButton::toggled, this, [this](bool on) { m_shuffle = on; });
+    m_shuffleBtn->setCheckable(false);
+    auto syncShuffleBtn = [this]() {
+        if (m_shuffle) {
+            m_shuffleBtn->setText("🔀 Trk");
+            m_shuffleBtn->setToolTip("Shuffle: Track Shuffle (click for Album Shuffle)");
+            m_shuffleBtn->setStyleSheet("color: #f5a623; font-weight: 700;");
+        } else if (m_shuffleAlbums) {
+            m_shuffleBtn->setText("🔀 Alb");
+            m_shuffleBtn->setToolTip("Shuffle: Album Shuffle (click to turn Off)");
+            m_shuffleBtn->setStyleSheet("color: #4dd0e1; font-weight: 700;");
+        } else {
+            m_shuffleBtn->setText("🔀");
+            m_shuffleBtn->setToolTip("Shuffle: Off (click for Track Shuffle)");
+            m_shuffleBtn->setStyleSheet("");
+        }
+    };
+    syncShuffleBtn();
+    connect(m_shuffleBtn, &QPushButton::clicked, this, [this, syncShuffleBtn]() {
+        if (!m_shuffle && !m_shuffleAlbums) {
+            m_shuffle = true;
+            m_shuffleAlbums = false;
+        } else if (m_shuffle) {
+            m_shuffle = false;
+            m_shuffleAlbums = true;
+        } else {
+            m_shuffle = false;
+            m_shuffleAlbums = false;
+        }
+        QSettings("Honeycomb", "Honeycomb").setValue("playback/shuffleAlbums", m_shuffleAlbums);
+        syncShuffleBtn();
+    });
     connect(m_repeatBtn, &QPushButton::toggled, this, [this](bool on) { m_repeat = on; });
     connect(m_volumeSlider, &QSlider::valueChanged, this, [this](int val) {
         activeSetVolume(val);
@@ -4263,6 +4316,16 @@ void MainWindow::updateNowPlayingPanel(const Track& t) {
     }
     if (m_waveform) m_waveform->setTrack(t.path, t.durationMs / 1000.0);
     if (m_spectrum) m_spectrum->setTrack(t.path);
+    if (m_audio) {
+        bool isSequentialAlbum = false;
+        if (!m_shuffle && m_queue.size() >= 2 && m_queueIndex >= 0 && m_queueIndex < m_queue.size()) {
+            const QString curAlb = t.album;
+            const bool samePrev = (m_queueIndex > 0 && m_queue[m_queueIndex - 1].album.compare(curAlb, Qt::CaseInsensitive) == 0);
+            const bool sameNext = (m_queueIndex + 1 < m_queue.size() && m_queue[m_queueIndex + 1].album.compare(curAlb, Qt::CaseInsensitive) == 0);
+            isSequentialAlbum = !curAlb.isEmpty() && (samePrev || sameNext);
+        }
+        m_audio->applySmartReplayGainContext(isSequentialAlbum);
+    }
     if (m_detailsLabel) {
         const qint64 bytes = QFileInfo(t.path).size();
         const double mb = bytes / (1024.0 * 1024.0);
@@ -4271,6 +4334,40 @@ void MainWindow::updateNowPlayingPanel(const Track& t) {
                                     : QString("<b>Disc Subtitle:</b> Disc %1 — %2<br>")
                                           .arg(qMax(1, t.discNumber))
                                           .arg(discSub.toHtmlEscaped());
+
+        // Dynamic Virtual Tags (MusicBee-style computed metadata)
+        const QString fmtUp = t.format.trimmed().toUpper();
+        const bool isLossless = (fmtUp == "FLAC" || fmtUp == "WAV" || fmtUp == "ALAC" ||
+                                 fmtUp == "WV" || fmtUp == "APE" || fmtUp == "AIFF" || fmtUp == "DSF");
+        QString qualityTier;
+        if (isLossless && t.sampleRate > 48000) qualityTier = QString("Hi-Res Lossless (%1 kHz)").arg(t.sampleRate / 1000.0, 0, 'f', 1);
+        else if (isLossless) qualityTier = "CD Lossless";
+        else if (t.bitrate >= 256) qualityTier = "High-Bitrate Lossy";
+        else if (t.bitrate > 0) qualityTier = "Standard Lossy";
+        else qualityTier = "Unknown";
+
+        const QString decadeStr = (t.year >= 1900 && t.year <= 2099)
+            ? QString("%1s").arg((t.year / 10) * 10)
+            : QString("-");
+        const int curYear = QDate::currentDate().year();
+        const QString ageStr = (t.year >= 1900 && t.year <= curYear)
+            ? QString("%1 yrs").arg(curYear - t.year)
+            : QString("-");
+        const int64_t secs = t.durationMs / 1000;
+        const QString lenTier = secs < 120 ? "Short (<2m)"
+                              : (secs < 360 ? "Standard (2–6m)"
+                              : (secs < 600 ? "Extended (6–10m)" : "Epic (10m+)"));
+        const QString playStatus = (t.isLoved || t.rating >= 8) ? "Favorite"
+                                 : (t.playCount > 0 ? "Played" : "Unplayed");
+
+        const QString virtualBlock = QString(
+            "<hr><b>Virtual Tags:</b><br>"
+            "<b>Quality Tier:</b> %1<br>"
+            "<b>Decade / Age:</b> %2  (%3)<br>"
+            "<b>Length Tier:</b> %4<br>"
+            "<b>Status:</b> %5")
+            .arg(qualityTier, decadeStr, ageStr, lenTier, playStatus);
+
         m_detailsLabel->setText(QString(
             "<b>Title:</b> %1<br>"
             "<b>Artist:</b> %2<br>"
@@ -4284,7 +4381,8 @@ void MainWindow::updateNowPlayingPanel(const Track& t) {
             "<b>Duration:</b> %10<br>"
             "<b>File Size:</b> %11 MB<br>"
             "<b>Plays:</b> %12<br>"
-            "<b>Path:</b> %13")
+            "<b>Path:</b> %13"
+            "%15")
             .arg(t.title.toHtmlEscaped(),
                  t.artist.toHtmlEscaped(),
                  t.album.toHtmlEscaped(),
@@ -4298,7 +4396,8 @@ void MainWindow::updateNowPlayingPanel(const Track& t) {
             .arg(mb, 0, 'f', 2)
             .arg(t.playCount)
             .arg(t.path.toHtmlEscaped())
-            .arg(discRow));
+            .arg(discRow)
+            .arg(virtualBlock));
     }
 
     reloadCurrentLyrics();

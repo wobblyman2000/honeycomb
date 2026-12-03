@@ -12,7 +12,7 @@ class AudioEngine : public QObject {
     Q_OBJECT
 public:
     enum class State { Stopped, Playing, Paused };
-    enum class ReplayGainMode { Off = 0, Track = 1, Album = 2 };
+    enum class ReplayGainMode { Off = 0, Track = 1, Album = 2, Smart = 3 };
 
     explicit AudioEngine(QObject* parent = nullptr);
     ~AudioEngine() override;
@@ -28,7 +28,14 @@ public:
     int volume() const { return m_userVolume; }
 
     void setReplayGain(ReplayGainMode mode);
+    void applySmartReplayGainContext(bool isSequentialAlbum);
     ReplayGainMode replayGain() const { return m_replayGain; }
+
+    void setAbLoopA(double sec);
+    void setAbLoopB(double sec);
+    void clearAbLoop();
+    double abLoopA() const { return m_abLoopA; }
+    double abLoopB() const { return m_abLoopB; }
 
     void setCrossfadeSeconds(int seconds);
     int crossfadeSeconds() const { return m_crossfadeSec; }
@@ -106,6 +113,8 @@ private:
 
     double m_trimStopSec = 0.0;
     bool m_trimEndTriggered = false;
+    double m_abLoopA = -1.0;
+    double m_abLoopB = -1.0;
 };
 
 } // namespace honeycomb

@@ -28,9 +28,11 @@ private:
 
     QComboBox* m_modeCombo = nullptr;
     QComboBox* m_fieldCombo = nullptr;
+    QComboBox* m_field2Combo = nullptr;
     QLineEdit* m_findEdit = nullptr;
     QLineEdit* m_replaceEdit = nullptr;
     QCheckBox* m_caseSensitiveCheck = nullptr;
+    QCheckBox* m_regexCheck = nullptr;
     QTableWidget* m_previewTable = nullptr;
     QLabel* m_statusLabel = nullptr;
 };

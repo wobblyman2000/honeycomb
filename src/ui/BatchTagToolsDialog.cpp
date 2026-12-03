@@ -48,39 +48,57 @@ BatchTagToolsDialog::BatchTagToolsDialog(const QVector<Track>& tracks, QWidget* 
     auto* row1 = new QHBoxLayout();
     m_modeCombo = new QComboBox(this);
     m_modeCombo->addItem("Find & Replace", "replace");
+    m_modeCombo->addItem("Copy Field A → Field B", "copy");
+    m_modeCombo->addItem("Swap Field A ↔ Field B", "swap_fields");
+    m_modeCombo->addItem("Clear / Strip Field", "clear");
     m_modeCombo->addItem("Convert to Title Case", "titlecase");
     m_modeCombo->addItem("Convert to UPPERCASE", "upper");
     m_modeCombo->addItem("Convert to lowercase", "lower");
     m_modeCombo->addItem("Strip (Remastered) / [Deluxe] tags", "strip");
     m_modeCombo->addItem("Trim Extra Whitespace", "trim");
-    m_modeCombo->addItem("Swap Artist ↔ Title", "swap");
+
+    auto populateFieldCombo = [](QComboBox* cb, bool includeAll) {
+        cb->addItem("Title", "title");
+        cb->addItem("Artist", "artist");
+        cb->addItem("Album", "album");
+        cb->addItem("Album Artist", "albumArtist");
+        cb->addItem("Genre", "genre");
+        cb->addItem("Composer", "composer");
+        cb->addItem("Grouping", "grouping");
+        cb->addItem("Comment", "comment");
+        cb->addItem("Publisher", "publisher");
+        cb->addItem("Disc Subtitle", "discSubtitle");
+        if (includeAll) cb->addItem("All Text Fields", "all");
+    };
 
     m_fieldCombo = new QComboBox(this);
-    m_fieldCombo->addItem("Title", "title");
-    m_fieldCombo->addItem("Artist", "artist");
-    m_fieldCombo->addItem("Album", "album");
-    m_fieldCombo->addItem("Album Artist", "albumArtist");
-    m_fieldCombo->addItem("Genre", "genre");
-    m_fieldCombo->addItem("All Text Fields", "all");
+    populateFieldCombo(m_fieldCombo, true);
+    m_field2Combo = new QComboBox(this);
+    populateFieldCombo(m_field2Combo, false);
+    m_field2Combo->setCurrentIndex(1); // Artist by default
 
     row1->addWidget(new QLabel("Action:", this));
     row1->addWidget(m_modeCombo, 2);
-    row1->addSpacing(8);
-    row1->addWidget(new QLabel("Target Field:", this));
+    row1->addSpacing(6);
+    row1->addWidget(new QLabel("Field A:", this));
     row1->addWidget(m_fieldCombo, 1);
+    row1->addWidget(new QLabel("Field B:", this));
+    row1->addWidget(m_field2Combo, 1);
     root->addLayout(row1);
 
     auto* row2 = new QHBoxLayout();
     m_findEdit = new QLineEdit(this);
-    m_findEdit->setPlaceholderText("Find text...");
+    m_findEdit->setPlaceholderText("Find text or regex pattern...");
     m_replaceEdit = new QLineEdit(this);
     m_replaceEdit->setPlaceholderText("Replace with...");
     m_caseSensitiveCheck = new QCheckBox("Case sensitive", this);
+    m_regexCheck = new QCheckBox("Regex", this);
     row2->addWidget(new QLabel("Find:", this));
     row2->addWidget(m_findEdit, 1);
     row2->addWidget(new QLabel("Replace:", this));
     row2->addWidget(m_replaceEdit, 1);
     row2->addWidget(m_caseSensitiveCheck);
+    row2->addWidget(m_regexCheck);
     root->addLayout(row2);
 
     m_previewTable = new QTableWidget(0, 4, this);
@@ -108,19 +126,22 @@ BatchTagToolsDialog::BatchTagToolsDialog(const QVector<Track>& tracks, QWidget* 
     auto syncControls = [this]() {
         const QString mode = m_modeCombo->currentData().toString();
         const bool isReplace = (mode == "replace");
-        const bool isSwap = (mode == "swap");
+        const bool needsField2 = (mode == "copy" || mode == "swap_fields");
         m_findEdit->setEnabled(isReplace);
         m_replaceEdit->setEnabled(isReplace);
         m_caseSensitiveCheck->setEnabled(isReplace);
-        m_fieldCombo->setEnabled(!isSwap);
+        m_regexCheck->setEnabled(isReplace);
+        m_field2Combo->setEnabled(needsField2);
         rebuildPreview();
     };
 
     connect(m_modeCombo, &QComboBox::currentIndexChanged, this, [syncControls](int) { syncControls(); });
     connect(m_fieldCombo, &QComboBox::currentIndexChanged, this, [this](int) { rebuildPreview(); });
+    connect(m_field2Combo, &QComboBox::currentIndexChanged, this, [this](int) { rebuildPreview(); });
     connect(m_findEdit, &QLineEdit::textChanged, this, [this](const QString&) { rebuildPreview(); });
     connect(m_replaceEdit, &QLineEdit::textChanged, this, [this](const QString&) { rebuildPreview(); });
     connect(m_caseSensitiveCheck, &QCheckBox::toggled, this, [this](bool) { rebuildPreview(); });
+    connect(m_regexCheck, &QCheckBox::toggled, this, [this](bool) { rebuildPreview(); });
     connect(cancelBtn, &QPushButton::clicked, this, &QDialog::reject);
     connect(applyBtn, &QPushButton::clicked, this, [this]() {
         for (Track& t : m_updated) {
@@ -138,10 +159,18 @@ QString BatchTagToolsDialog::transformString(const QString& in) const {
         const QString find = m_findEdit->text();
         if (find.isEmpty()) return in;
         QString out = in;
-        out.replace(find, m_replaceEdit->text(),
-                    m_caseSensitiveCheck->isChecked() ? Qt::CaseSensitive : Qt::CaseInsensitive);
+        if (m_regexCheck && m_regexCheck->isChecked()) {
+            const QRegularExpression re(
+                find, m_caseSensitiveCheck->isChecked() ? QRegularExpression::NoPatternOption
+                                                        : QRegularExpression::CaseInsensitiveOption);
+            if (re.isValid()) out.replace(re, m_replaceEdit->text());
+        } else {
+            out.replace(find, m_replaceEdit->text(),
+                        m_caseSensitiveCheck->isChecked() ? Qt::CaseSensitive : Qt::CaseInsensitive);
+        }
         return out;
     }
+    if (mode == "clear") return QString();
     if (mode == "titlecase") return toTitleCase(in);
     if (mode == "upper") return in.toUpper();
     if (mode == "lower") return in.toLower();
@@ -153,6 +182,21 @@ QString BatchTagToolsDialog::transformString(const QString& in) const {
 void BatchTagToolsDialog::rebuildPreview() {
     const QString mode = m_modeCombo->currentData().toString();
     const QString field = m_fieldCombo->currentData().toString();
+    const QString field2 = m_field2Combo->currentData().toString();
+
+    auto fieldRef = [](Track& t, const QString& key) -> QString* {
+        if (key == "title") return &t.title;
+        if (key == "artist") return &t.artist;
+        if (key == "album") return &t.album;
+        if (key == "albumArtist") return &t.albumArtist;
+        if (key == "genre") return &t.genre;
+        if (key == "composer") return &t.composer;
+        if (key == "grouping") return &t.grouping;
+        if (key == "comment") return &t.comment;
+        if (key == "publisher") return &t.publisher;
+        if (key == "discSubtitle") return &t.discSubtitle;
+        return nullptr;
+    };
 
     m_updated.clear();
     m_updated.reserve(m_original.size());
@@ -162,19 +206,34 @@ void BatchTagToolsDialog::rebuildPreview() {
     for (int i = 0; i < m_original.size(); ++i) {
         const Track& orig = m_original[i];
         Track t = orig;
-        if (mode == "swap") {
-            std::swap(t.artist, t.title);
-        } else {
-            if (field == "title" || field == "all") t.title = transformString(t.title);
-            if (field == "artist" || field == "all") t.artist = transformString(t.artist);
-            if (field == "album" || field == "all") t.album = transformString(t.album);
-            if (field == "albumArtist" || field == "all") t.albumArtist = transformString(t.albumArtist);
-            if (field == "genre" || field == "all") t.genre = transformString(t.genre);
+        if (mode == "copy") {
+            if (QString* a = fieldRef(t, field); a) {
+                if (QString* b = fieldRef(t, field2); b) *b = *a;
+            }
+        } else if (mode == "swap_fields") {
+            if (QString* a = fieldRef(t, field); a) {
+                if (QString* b = fieldRef(t, field2); b) std::swap(*a, *b);
+            }
+        } else if (field == "all") {
+            t.title = transformString(t.title);
+            t.artist = transformString(t.artist);
+            t.album = transformString(t.album);
+            t.albumArtist = transformString(t.albumArtist);
+            t.genre = transformString(t.genre);
+            t.composer = transformString(t.composer);
+            t.grouping = transformString(t.grouping);
+            t.comment = transformString(t.comment);
+            t.publisher = transformString(t.publisher);
+            t.discSubtitle = transformString(t.discSubtitle);
+        } else if (QString* target = fieldRef(t, field)) {
+            *target = transformString(*target);
         }
 
         const bool changed = (t.title != orig.title || t.artist != orig.artist ||
                               t.album != orig.album || t.albumArtist != orig.albumArtist ||
-                              t.genre != orig.genre);
+                              t.genre != orig.genre || t.composer != orig.composer ||
+                              t.grouping != orig.grouping || t.comment != orig.comment ||
+                              t.publisher != orig.publisher || t.discSubtitle != orig.discSubtitle);
         if (changed) ++changedCount;
         m_updated.append(t);
 
