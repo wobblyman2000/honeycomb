@@ -81,12 +81,16 @@ QPixmap TheaterWindow::findArtistLogo(const QString& artistName, const QString& 
             }
         }
     }
-    // 2. Check album folder and parent artist folder for logo.* / artist_logo.*
+    // 2. Check album folder, parent folder, and grandparent artist folder for logo.* / *logo*.*
     if (!sampleTrackPath.isEmpty() && !sampleTrackPath.startsWith("cue://")) {
         QDir albumDir = QFileInfo(sampleTrackPath).absoluteDir();
         QList<QDir> dirs = {albumDir};
         QDir parentDir = albumDir;
-        if (parentDir.cdUp()) dirs.append(parentDir);
+        if (parentDir.cdUp()) {
+            dirs.append(parentDir);
+            QDir grandParentDir = parentDir;
+            if (grandParentDir.cdUp()) dirs.append(grandParentDir);
+        }
 
         const QStringList names = {"logo", "artist_logo", "band_logo", "clearlogo"};
         for (const QDir& d : dirs) {
@@ -99,9 +103,70 @@ QPixmap TheaterWindow::findArtistLogo(const QString& artistName, const QString& 
                     }
                 }
             }
+            // Fallback: case-insensitive *logo*.png / *clearlogo*.png in this folder
+            const auto entries = d.entryInfoList({"*.png", "*.webp", "*.jpg", "*.jpeg"}, QDir::Files);
+            for (const QFileInfo& fi : entries) {
+                const QString low = fi.fileName().toLower();
+                if (low.contains("logo") || low.contains("clearart")) {
+                    QPixmap pm(fi.absoluteFilePath());
+                    if (!pm.isNull()) return pm;
+                }
+            }
         }
     }
     return {};
+}
+
+QPixmap TheaterWindow::prepareLogoForDarkBg(const QPixmap& logo) {
+    if (logo.isNull()) return logo;
+    const QImage img = logo.toImage().convertToFormat(QImage::Format_ARGB32);
+    const int w = img.width();
+    const int h = img.height();
+    if (w <= 0 || h <= 0) return logo;
+
+    const int stepX = qMax(1, w / 64);
+    const int stepY = qMax(1, h / 32);
+    double lumSum = 0.0;
+    int opaqueCount = 0;
+    int transparentCount = 0;
+
+    for (int y = 0; y < h; y += stepY) {
+        const QRgb* line = reinterpret_cast<const QRgb*>(img.constScanLine(y));
+        for (int x = 0; x < w; x += stepX) {
+            const QRgb px = line[x];
+            const int a = qAlpha(px);
+            if (a < 30) {
+                ++transparentCount;
+            } else {
+                const double lum = 0.299 * qRed(px) + 0.587 * qGreen(px) + 0.114 * qBlue(px);
+                lumSum += lum;
+                ++opaqueCount;
+            }
+        }
+    }
+
+    if (opaqueCount == 0) return logo;
+    const double avgLum = lumSum / static_cast<double>(opaqueCount);
+    const bool hasTransparency = (transparentCount > (opaqueCount / 10));
+
+    // If it's a dark transparent PNG logo (e.g. black ABBA / Beatles logo),
+    // mount it on a sleek frosted-light pill so it's 100% legible on dark backgrounds.
+    if (hasTransparency && avgLum < 85.0) {
+        const int padX = qMax(10, w / 16);
+        const int padY = qMax(6, h / 10);
+        QPixmap out(w + padX * 2, h + padY * 2);
+        out.fill(Qt::transparent);
+        QPainter p(&out);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        p.setRenderHint(QPainter::SmoothPixmapTransform, true);
+        p.setPen(QPen(QColor(255, 255, 255, 60), 1));
+        p.setBrush(QColor(240, 243, 250, 228));
+        p.drawRoundedRect(out.rect().adjusted(1, 1, -1, -1), 10, 10);
+        p.drawPixmap(padX, padY, logo);
+        p.end();
+        return out;
+    }
+    return logo;
 }
 
 bool TheaterWindow::saveArtistLogo(const QString& artistName, const QString& srcImagePath) {
@@ -338,7 +403,7 @@ void TheaterWindow::setTrack(const Track& track, const LyricsData& lyrics) {
                                        track.albumArtist.compare("Various Artists", Qt::CaseInsensitive) != 0
                                    ? track.albumArtist
                                    : track.artist;
-    const QPixmap logo = findArtistLogo(logoArtist, track.path);
+    const QPixmap logo = prepareLogoForDarkBg(findArtistLogo(logoArtist, track.path));
     if (!logo.isNull()) {
         m_logoLabel->setPixmap(logo.scaled(360, 64, Qt::KeepAspectRatio, Qt::SmoothTransformation));
         m_logoLabel->setVisible(true);

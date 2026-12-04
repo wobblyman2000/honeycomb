@@ -178,6 +178,18 @@ public:
     QVector<StatItem> queryTopTracks(int64_t sinceEpoch = 0, int limit = 30) const;
     QVector<StatItem> queryTopGenres(int64_t sinceEpoch = 0, int limit = 20) const;
 
+    // Band Members & Related Artists (bidirectional graph)
+    struct ArtistLink {
+        QString otherArtist;
+        QString relation; // "member" (otherArtist is member of this band), "member_of" (this artist is member of band otherArtist), "related"
+        QString role;
+    };
+    bool addArtistLink(const QString& artistA, const QString& artistB,
+                       const QString& relation = QStringLiteral("member"),
+                       const QString& role = QString());
+    bool removeArtistLink(const QString& artistA, const QString& artistB);
+    QVector<ArtistLink> artistLinksFor(const QString& artistName) const;
+
 private:
     bool initSchema();
     void seedDefaultCollections();

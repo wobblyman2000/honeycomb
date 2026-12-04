@@ -258,6 +258,17 @@ bool Database::initSchema() {
             duration_ms INTEGER NOT NULL DEFAULT 0
         );
         CREATE INDEX IF NOT EXISTS idx_play_history_time ON play_history(played_at);
+
+        CREATE TABLE IF NOT EXISTS artist_links (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            artist_a TEXT NOT NULL,
+            artist_b TEXT NOT NULL,
+            relation TEXT NOT NULL DEFAULT 'member',
+            role TEXT NOT NULL DEFAULT '',
+            UNIQUE(artist_a, artist_b, relation)
+        );
+        CREATE INDEX IF NOT EXISTS idx_artist_links_a ON artist_links(LOWER(artist_a));
+        CREATE INDEX IF NOT EXISTS idx_artist_links_b ON artist_links(LOWER(artist_b));
     )SQL";
 
     char* err = nullptr;
@@ -2537,6 +2548,123 @@ Database::OptimizeResult Database::optimizeAndCompact() {
     }
     res.ok = (vacRc == SQLITE_OK && res.integrity.compare("ok", Qt::CaseInsensitive) == 0);
     return res;
+}
+
+bool Database::addArtistLink(const QString& artistA, const QString& artistB,
+                             const QString& relation, const QString& role) {
+    const QString a = artistA.trimmed();
+    const QString b = artistB.trimmed();
+    const QString rel = relation.trimmed().isEmpty() ? QStringLiteral("member") : relation.trimmed();
+    if (a.isEmpty() || b.isEmpty() || a.compare(b, Qt::CaseInsensitive) == 0) return false;
+
+    QMutexLocker lock(&m_mutex);
+    if (!m_db) return false;
+
+    // Prevent case-insensitive duplicates
+    const char* checkSql =
+        "SELECT id FROM artist_links WHERE LOWER(artist_a) = LOWER(?) AND LOWER(artist_b) = LOWER(?) AND relation = ? LIMIT 1;";
+    sqlite3_stmt* chk = nullptr;
+    if (sqlite3_prepare_v2(m_db, checkSql, -1, &chk, nullptr) == SQLITE_OK) {
+        sqlite3_bind_text(chk, 1, a.toUtf8().constData(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(chk, 2, b.toUtf8().constData(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(chk, 3, rel.toUtf8().constData(), -1, SQLITE_TRANSIENT);
+        const bool exists = (sqlite3_step(chk) == SQLITE_ROW);
+        sqlite3_finalize(chk);
+        if (exists) {
+            if (!role.trimmed().isEmpty()) {
+                sqlite3_stmt* upd = nullptr;
+                if (sqlite3_prepare_v2(m_db,
+                        "UPDATE artist_links SET role = ? WHERE LOWER(artist_a) = LOWER(?) AND LOWER(artist_b) = LOWER(?) AND relation = ?;",
+                        -1, &upd, nullptr) == SQLITE_OK) {
+                    sqlite3_bind_text(upd, 1, role.trimmed().toUtf8().constData(), -1, SQLITE_TRANSIENT);
+                    sqlite3_bind_text(upd, 2, a.toUtf8().constData(), -1, SQLITE_TRANSIENT);
+                    sqlite3_bind_text(upd, 3, b.toUtf8().constData(), -1, SQLITE_TRANSIENT);
+                    sqlite3_bind_text(upd, 4, rel.toUtf8().constData(), -1, SQLITE_TRANSIENT);
+                    sqlite3_step(upd);
+                    sqlite3_finalize(upd);
+                }
+            }
+            return true;
+        }
+    }
+
+    const char* sql =
+        "INSERT OR IGNORE INTO artist_links (artist_a, artist_b, relation, role) VALUES (?, ?, ?, ?);";
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(m_db, sql, -1, &stmt, nullptr) != SQLITE_OK) return false;
+    sqlite3_bind_text(stmt, 1, a.toUtf8().constData(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 2, b.toUtf8().constData(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 3, rel.toUtf8().constData(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 4, role.trimmed().toUtf8().constData(), -1, SQLITE_TRANSIENT);
+    const bool ok = (sqlite3_step(stmt) == SQLITE_DONE);
+    sqlite3_finalize(stmt);
+    return ok;
+}
+
+bool Database::removeArtistLink(const QString& artistA, const QString& artistB) {
+    const QString a = artistA.trimmed();
+    const QString b = artistB.trimmed();
+    if (a.isEmpty() || b.isEmpty()) return false;
+
+    QMutexLocker lock(&m_mutex);
+    if (!m_db) return false;
+
+    const char* sql =
+        "DELETE FROM artist_links WHERE "
+        "(LOWER(artist_a) = LOWER(?) AND LOWER(artist_b) = LOWER(?)) OR "
+        "(LOWER(artist_a) = LOWER(?) AND LOWER(artist_b) = LOWER(?));";
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(m_db, sql, -1, &stmt, nullptr) != SQLITE_OK) return false;
+    sqlite3_bind_text(stmt, 1, a.toUtf8().constData(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 2, b.toUtf8().constData(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 3, b.toUtf8().constData(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 4, a.toUtf8().constData(), -1, SQLITE_TRANSIENT);
+    const bool ok = (sqlite3_step(stmt) == SQLITE_DONE);
+    sqlite3_finalize(stmt);
+    return ok;
+}
+
+QVector<Database::ArtistLink> Database::artistLinksFor(const QString& artistName) const {
+    QVector<ArtistLink> out;
+    const QString name = artistName.trimmed();
+    if (name.isEmpty()) return out;
+
+    QMutexLocker lock(&m_mutex);
+    if (!m_db) return out;
+
+    const char* sql =
+        "SELECT artist_a, artist_b, relation, role FROM artist_links "
+        "WHERE LOWER(artist_a) = LOWER(?) OR LOWER(artist_b) = LOWER(?) "
+        "ORDER BY relation, LOWER(artist_a), LOWER(artist_b);";
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(m_db, sql, -1, &stmt, nullptr) != SQLITE_OK) return out;
+    sqlite3_bind_text(stmt, 1, name.toUtf8().constData(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 2, name.toUtf8().constData(), -1, SQLITE_TRANSIENT);
+
+    QSet<QString> seen;
+    while (sqlite3_step(stmt) == SQLITE_ROW) {
+        const QString a = colText(stmt, 0);
+        const QString b = colText(stmt, 1);
+        const QString rel = colText(stmt, 2);
+        const QString role = colText(stmt, 3);
+
+        ArtistLink link;
+        link.role = role;
+        if (a.compare(name, Qt::CaseInsensitive) == 0) {
+            link.otherArtist = b;
+            link.relation = (rel == "related") ? QStringLiteral("related") : QStringLiteral("member");
+        } else {
+            link.otherArtist = a;
+            link.relation = (rel == "related") ? QStringLiteral("related") : QStringLiteral("member_of");
+        }
+        const QString dedupKey = link.relation + "|" + link.otherArtist.toLower();
+        if (!seen.contains(dedupKey)) {
+            seen.insert(dedupKey);
+            out.append(link);
+        }
+    }
+    sqlite3_finalize(stmt);
+    return out;
 }
 
 } // namespace honeycomb

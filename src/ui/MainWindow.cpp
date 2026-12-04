@@ -835,6 +835,7 @@ void MainWindow::setupUi() {
     m_albumTracks = new AlbumTracksView(m_artCache, m_viewStack);
     m_trackTable = new TrackTableView(m_viewStack);
     m_artistsView = new ArtistsView(m_artCache, m_artistImageCache, m_viewStack);
+    m_artistsView->setDatabase(&m_db);
     m_viewStack->addWidget(m_albumGrid);
     m_viewStack->addWidget(m_albumTracks);
     m_viewStack->addWidget(m_trackTable);
@@ -1116,6 +1117,12 @@ void MainWindow::setupUi() {
     m_npArtLabel->setStyleSheet("background: #1b1c22; border-radius: 8px;");
     m_npArtLabel->setPixmap(m_artCache->getFullArtwork("", 260));
     rightLayout->addWidget(m_npArtLabel, 0, Qt::AlignHCenter);
+
+    m_npLogoLabel = new QLabel(m_rightPane);
+    m_npLogoLabel->setAlignment(Qt::AlignCenter);
+    m_npLogoLabel->setMaximumHeight(36);
+    m_npLogoLabel->setVisible(false);
+    rightLayout->addWidget(m_npLogoLabel, 0, Qt::AlignHCenter);
 
     m_npTitleLabel = new QLabel("Not Playing", m_rightPane);
     m_npTitleLabel->setStyleSheet("font-size: 15px; font-weight: 700;");
@@ -4421,6 +4428,20 @@ void MainWindow::updateNowPlayingPanel(const Track& t) {
     const QPixmap npArt = m_artCache->getFullArtwork(t.artHash, 260);
     m_npArtLabel->setPixmap(npArt);
     applyAdaptivePanelTint(m_rightPane, "rightPane", npArt, QString());
+    if (m_npLogoLabel) {
+        const QString logoArtist = (!t.albumArtist.trimmed().isEmpty() &&
+                                    t.albumArtist.compare("Various Artists", Qt::CaseInsensitive) != 0)
+                                       ? t.albumArtist
+                                       : t.artist;
+        const QPixmap logo = TheaterWindow::prepareLogoForDarkBg(TheaterWindow::findArtistLogo(logoArtist, t.path));
+        if (!logo.isNull()) {
+            m_npLogoLabel->setPixmap(logo.scaled(220, 34, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+            m_npLogoLabel->setVisible(true);
+        } else {
+            m_npLogoLabel->clear();
+            m_npLogoLabel->setVisible(false);
+        }
+    }
     m_npTitleLabel->setText(t.title);
     m_npArtistLabel->setText(t.artist);
     const QString discSub = !t.discSubtitle.trimmed().isEmpty()

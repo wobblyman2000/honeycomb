@@ -78,7 +78,7 @@ QString findFolderArt(const QString& dirPath, const QString& artCacheDir, QHash<
     return hash;
 }
 
-Track scanFile(const QFileInfo& fi, const QString& artCacheDir, QHash<QString, QString>& dirArtCache) {
+Track scanFile(const QFileInfo& fi, const QString& artCacheDir, QHash<QString, QString>& dirArtCache, Database* db = nullptr) {
     Track t;
     t.path = fi.absoluteFilePath();
     t.format = fi.suffix().toUpper();
@@ -191,6 +191,37 @@ Track scanFile(const QFileInfo& fi, const QString& artCacheDir, QHash<QString, Q
     if (!multiAlbumArtist.isEmpty()) t.albumArtist = multiAlbumArtist;
     const QString multiGenre = readMultiTag("GENRE");
     if (!multiGenre.isEmpty()) t.genre = multiGenre;
+
+    // Auto-import Band Members / Related Artists tags into bidirectional artist_links graph
+    if (db) {
+        const QString primaryArtist = !t.albumArtist.trimmed().isEmpty()
+            ? t.albumArtist.split(';', Qt::SkipEmptyParts).value(0).trimmed()
+            : t.artist.split(';', Qt::SkipEmptyParts).value(0).trimmed();
+        if (!primaryArtist.isEmpty() && primaryArtist.compare("Various Artists", Qt::CaseInsensitive) != 0) {
+            auto importLinks = [&](const char* key, const QString& relation) {
+                const QString raw = readMultiTag(key);
+                if (raw.isEmpty()) return;
+                for (const QString& entry : raw.split(';', Qt::SkipEmptyParts)) {
+                    QString clean = entry.trimmed();
+                    QString role;
+                    // Support "Role: Name" or "Name (Role)" syntax (e.g. INVOLVEDPEOPLE)
+                    const int colon = clean.indexOf(':');
+                    if (colon > 0 && colon < clean.size() - 1) {
+                        role = clean.left(colon).trimmed();
+                        clean = clean.mid(colon + 1).trimmed();
+                    }
+                    if (!clean.isEmpty() && clean.compare(primaryArtist, Qt::CaseInsensitive) != 0) {
+                        db->addArtistLink(primaryArtist, clean, relation, role);
+                    }
+                }
+            };
+            importLinks("BAND_MEMBERS", "member");
+            importLinks("BANDMEMBERS", "member");
+            importLinks("INVOLVEDPEOPLE", "member");
+            importLinks("RELATED_ARTISTS", "related");
+            importLinks("ASSOCIATED_ACTS", "related");
+        }
+    }
 
     if (props.contains("DISCNUMBER")) {
         const QString discStr = QString::fromStdWString(props["DISCNUMBER"].front().toWString());
@@ -566,7 +597,7 @@ void LibraryScanner::startScan(const QStringList& folders, bool toInbox, bool fo
                 }
             }
 
-            batch.append(scanFile(fi, m_artCacheDir, dirArtCache));
+            batch.append(scanFile(fi, m_artCacheDir, dirArtCache, m_db));
             ++totalCount;
             flushBatch(fi.fileName());
         }

@@ -2,16 +2,28 @@
 #include "TheaterWindow.h"
 #include "db/Database.h"
 
+#include <QCompleter>
+#include <QDialog>
+#include <QDialogButtonBox>
 #include <QFileDialog>
+#include <QFormLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QMap>
 #include <QMenu>
+#include <QNetworkReply>
+#include <QNetworkRequest>
 #include <QPainter>
 #include <QRandomGenerator>
+#include <QScrollArea>
 #include <QSet>
 #include <QSettings>
 #include <QSplitter>
+#include <QUrl>
+#include <QUrlQuery>
 #include <QVBoxLayout>
 #include <algorithm>
 
@@ -168,6 +180,14 @@ ArtistsView::ArtistsView(ArtCache* artCache,
     banBtns->addWidget(m_queueAllBtn);
     banBtns->addWidget(m_setPicBtn);
     banBtns->addWidget(m_setLogoBtn);
+    m_addLinkBtn = new QPushButton("+ Link Member / Band", banner);
+    m_addLinkBtn->setToolTip("Link band members, solo projects, or related artists bidirectionally");
+    connect(m_addLinkBtn, &QPushButton::clicked, this, &ArtistsView::openAddLinkDialog);
+    m_fetchMembersBtn = new QPushButton("✨ Fetch Members", banner);
+    m_fetchMembersBtn->setToolTip("Auto-fetch band members & associated bands from MusicBrainz");
+    connect(m_fetchMembersBtn, &QPushButton::clicked, this, &ArtistsView::fetchMembersFromMusicBrainz);
+    banBtns->addWidget(m_addLinkBtn);
+    banBtns->addWidget(m_fetchMembersBtn);
     banBtns->addStretch(1);
 
     banTextLay->addWidget(m_bannerLogo);
@@ -179,6 +199,38 @@ ArtistsView::ArtistsView(ArtCache* artCache,
     banLay->addWidget(m_bannerPic);
     banLay->addLayout(banTextLay, 1);
     rightLay->addWidget(banner);
+
+    // Band Members / Member Of / Related Artists clickable strip
+    m_linksBar = new QWidget(rightPane);
+    m_linksBar->setObjectName("artistLinksBar");
+    m_linksBar->setStyleSheet("#artistLinksBar { background: #141720; border: 1px solid #242838; border-radius: 6px; }");
+    auto* linksOuter = new QHBoxLayout(m_linksBar);
+    linksOuter->setContentsMargins(8, 5, 8, 5);
+    linksOuter->setSpacing(6);
+
+    auto* linksScroll = new QScrollArea(m_linksBar);
+    linksScroll->setWidgetResizable(true);
+    linksScroll->setFrameShape(QFrame::NoFrame);
+    linksScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    linksScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    linksScroll->setFixedHeight(32);
+    linksScroll->setStyleSheet("background: transparent;");
+
+    auto* linksInner = new QWidget(linksScroll);
+    linksInner->setStyleSheet("background: transparent;");
+    m_linksLayout = new QHBoxLayout(linksInner);
+    m_linksLayout->setContentsMargins(0, 0, 0, 0);
+    m_linksLayout->setSpacing(6);
+    linksScroll->setWidget(linksInner);
+
+    m_linksStatusLabel = new QLabel("", m_linksBar);
+    m_linksStatusLabel->setStyleSheet("color: #8c92a4; font-size: 11px; background: transparent;");
+    m_linksStatusLabel->setVisible(false);
+
+    linksOuter->addWidget(linksScroll, 1);
+    linksOuter->addWidget(m_linksStatusLabel);
+    m_linksBar->setVisible(false);
+    rightLay->addWidget(m_linksBar);
 
     // Controls bar: Album-type filter pills (left) + View mode / Sort / Cover Size slider (right)
     auto* controlsRow = new QHBoxLayout();
@@ -266,9 +318,13 @@ ArtistsView::ArtistsView(ArtCache* artCache,
     m_hydrateTimer->setInterval(16);
     connect(m_hydrateTimer, &QTimer::timeout, this, &ArtistsView::hydrateNextBatch);
 
+    m_nam = new QNetworkAccessManager(this);
+
     if (m_artistImages) {
         connect(m_artistImages, &ArtistImageCache::artistImageReady,
                 this, &ArtistsView::onArtistImageReady);
+        connect(m_artistImages, &ArtistImageCache::artistLogoReady,
+                this, &ArtistsView::onArtistLogoReady);
     }
 
     connect(m_filterEdit, &QLineEdit::textChanged, this, &ArtistsView::rebuildArtistList);
@@ -620,7 +676,7 @@ void ArtistsView::selectArtist(const QString& artistKey) {
     }
     const auto& g = m_groups.value(artistKey);
 
-    const QPixmap logo = TheaterWindow::findArtistLogo(g.name, g.samplePath);
+    const QPixmap logo = TheaterWindow::prepareLogoForDarkBg(TheaterWindow::findArtistLogo(g.name, g.samplePath));
     if (!logo.isNull()) {
         m_bannerLogo->setPixmap(logo.scaled(320, 56, Qt::KeepAspectRatio, Qt::SmoothTransformation));
         m_bannerLogo->setVisible(true);
@@ -631,6 +687,7 @@ void ArtistsView::selectArtist(const QString& artistKey) {
         m_bannerTitle->setVisible(true);
     }
     m_bannerTitle->setText(g.name);
+    rebuildLinksBar(g.name);
 
     int minYr = 9999, maxYr = 0;
     QHash<QString, int> genreCounts;
@@ -874,6 +931,306 @@ void ArtistsView::showArtistContextMenu(const QPoint& pos) {
         });
     }
     menu.exec(m_artistList->viewport()->mapToGlobal(pos));
+}
+
+void ArtistsView::onArtistLogoReady(const QString& artistName, const QPixmap& px) {
+    if (px.isNull() || m_selectedKey.isEmpty()) return;
+    const QString target = ArtistImageCache::primaryArtistName(artistName).toLower();
+    if (ArtistImageCache::primaryArtistName(m_selectedKey).toLower() == target) {
+        const QPixmap styled = TheaterWindow::prepareLogoForDarkBg(px);
+        m_bannerLogo->setPixmap(styled.scaled(320, 56, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+        m_bannerLogo->setVisible(true);
+        m_bannerTitle->setVisible(false);
+    }
+}
+
+void ArtistsView::jumpToArtist(const QString& artistName) {
+    const QString key = artistName.trimmed().toLower();
+    if (key.isEmpty() || !m_groups.contains(key)) return;
+
+    // Clear filter if the target artist is hidden by the filter box
+    if (m_filterEdit && !m_filterEdit->text().trimmed().isEmpty()) {
+        bool visible = false;
+        for (int i = 0; i < m_artistList->count(); ++i) {
+            if (m_artistList->item(i)->data(Qt::UserRole).toString() == key) {
+                visible = true;
+                break;
+            }
+        }
+        if (!visible) {
+            m_filterEdit->clear();
+        }
+    }
+
+    for (int i = 0; i < m_artistList->count(); ++i) {
+        if (m_artistList->item(i)->data(Qt::UserRole).toString() == key) {
+            m_artistList->setCurrentRow(i);
+            m_artistList->scrollToItem(m_artistList->item(i), QAbstractItemView::PositionAtCenter);
+            return;
+        }
+    }
+    selectArtist(key);
+}
+
+void ArtistsView::rebuildLinksBar(const QString& artistName) {
+    if (!m_linksBar || !m_linksLayout) return;
+
+    while (QLayoutItem* it = m_linksLayout->takeAt(0)) {
+        if (QWidget* w = it->widget()) w->deleteLater();
+        delete it;
+    }
+
+    if (!m_db || artistName.trimmed().isEmpty()) {
+        m_linksBar->setVisible(false);
+        return;
+    }
+
+    const QVector<Database::ArtistLink> links = m_db->artistLinksFor(artistName);
+    if (links.isEmpty()) {
+        m_linksBar->setVisible(m_linksStatusLabel && m_linksStatusLabel->isVisible());
+        return;
+    }
+
+    QVector<Database::ArtistLink> members, memberOf, related;
+    for (const auto& l : links) {
+        if (l.relation == "member") members.append(l);
+        else if (l.relation == "member_of") memberOf.append(l);
+        else related.append(l);
+    }
+
+    const QString inLibStyle =
+        "QPushButton { padding: 2px 9px; font-size: 11px; border-radius: 10px; "
+        "background: #23283a; color: #f4f6fc; border: 1px solid #f5a623; font-weight: 600; }"
+        "QPushButton:hover { background: #f5a623; color: #12141c; }";
+    const QString notInLibStyle =
+        "QPushButton { padding: 2px 9px; font-size: 11px; border-radius: 10px; "
+        "background: #1a1d28; color: #7e8599; border: 1px solid #2b3042; }"
+        "QPushButton:hover { border-color: #4f5670; color: #b8bfd2; }";
+
+    auto addGroup = [&](const QString& heading, const QVector<Database::ArtistLink>& grp) {
+        if (grp.isEmpty()) return;
+        auto* lbl = new QLabel(heading, m_linksBar);
+        lbl->setStyleSheet("color: #f5a623; font-size: 11px; font-weight: 700; background: transparent;");
+        m_linksLayout->addWidget(lbl);
+
+        for (const auto& l : grp) {
+            const bool inLib = m_groups.contains(l.otherArtist.toLower());
+            const QString label = l.role.isEmpty()
+                ? l.otherArtist
+                : QString("%1 (%2)").arg(l.otherArtist, l.role);
+            auto* btn = new QPushButton(label, m_linksBar);
+            btn->setStyleSheet(inLib ? inLibStyle : notInLibStyle);
+            btn->setCursor(inLib ? Qt::PointingHandCursor : Qt::ArrowCursor);
+            btn->setToolTip(inLib
+                                ? QString("Click to open %1 in Artist View (right-click to unlink)").arg(l.otherArtist)
+                                : QString("%1 is not in your library yet (right-click to remove link)").arg(l.otherArtist));
+            btn->setContextMenuPolicy(Qt::CustomContextMenu);
+
+            const QString targetName = l.otherArtist;
+            if (inLib) {
+                connect(btn, &QPushButton::clicked, this, [this, targetName]() {
+                    jumpToArtist(targetName);
+                });
+            }
+            connect(btn, &QWidget::customContextMenuRequested, this, [this, btn, artistName, targetName, inLib](const QPoint& pos) {
+                QMenu m(this);
+                if (inLib) {
+                    connect(m.addAction(QString("Open %1").arg(targetName)), &QAction::triggered, this, [this, targetName]() {
+                        jumpToArtist(targetName);
+                    });
+                }
+                connect(m.addAction(QString("Remove Link to %1").arg(targetName)), &QAction::triggered, this, [this, artistName, targetName]() {
+                    if (m_db && m_db->removeArtistLink(artistName, targetName)) {
+                        rebuildLinksBar(artistName);
+                    }
+                });
+                m.exec(btn->mapToGlobal(pos));
+            });
+            m_linksLayout->addWidget(btn);
+        }
+    };
+
+    addGroup("Members:", members);
+    addGroup("Member of:", memberOf);
+    addGroup("Related:", related);
+    m_linksLayout->addStretch(1);
+    m_linksBar->setVisible(true);
+}
+
+void ArtistsView::openAddLinkDialog() {
+    if (!m_db || m_selectedKey.isEmpty() || !m_groups.contains(m_selectedKey)) return;
+    const QString currentArtist = m_groups.value(m_selectedKey).name;
+
+    QDialog dlg(this);
+    dlg.setWindowTitle(QString("Link Band Member / Related Artist — %1").arg(currentArtist));
+    dlg.resize(440, 190);
+
+    auto* root = new QVBoxLayout(&dlg);
+    auto* form = new QFormLayout();
+
+    auto* relCombo = new QComboBox(&dlg);
+    relCombo->addItem(QString("Band Member of %1 (e.g. solo artist)").arg(currentArtist), "member");
+    relCombo->addItem(QString("%1 is a Member of Band...").arg(currentArtist), "member_of");
+    relCombo->addItem("Related Artist / Side Project", "related");
+
+    auto* otherEdit = new QLineEdit(&dlg);
+    otherEdit->setPlaceholderText("Artist or Band name (type to autocomplete from library)...");
+    QStringList allNames;
+    allNames.reserve(m_groups.size());
+    for (const auto& g : m_groups) allNames.append(g.name);
+    allNames.sort(Qt::CaseInsensitive);
+    auto* comp = new QCompleter(allNames, otherEdit);
+    comp->setCaseSensitivity(Qt::CaseInsensitive);
+    comp->setFilterMode(Qt::MatchContains);
+    otherEdit->setCompleter(comp);
+
+    auto* roleEdit = new QLineEdit(&dlg);
+    roleEdit->setPlaceholderText("Optional role (e.g. Vocals, Guitar, Keyboards)");
+
+    form->addRow("Relationship:", relCombo);
+    form->addRow("Artist / Band:", otherEdit);
+    form->addRow("Role (optional):", roleEdit);
+    root->addLayout(form);
+
+    auto* btns = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    connect(btns, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+    connect(btns, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    root->addWidget(btns);
+
+    if (dlg.exec() != QDialog::Accepted) return;
+
+    const QString other = otherEdit->text().trimmed();
+    const QString role = roleEdit->text().trimmed();
+    const QString relMode = relCombo->currentData().toString();
+    if (other.isEmpty()) return;
+
+    if (relMode == "member") {
+        m_db->addArtistLink(currentArtist, other, "member", role);
+    } else if (relMode == "member_of") {
+        m_db->addArtistLink(other, currentArtist, "member", role);
+    } else {
+        m_db->addArtistLink(currentArtist, other, "related", role);
+    }
+    rebuildLinksBar(currentArtist);
+}
+
+void ArtistsView::fetchMembersFromMusicBrainz() {
+    if (!m_db || !m_nam || m_selectedKey.isEmpty() || !m_groups.contains(m_selectedKey)) return;
+    const QString artistName = m_groups.value(m_selectedKey).name;
+    const QString reqKey = m_selectedKey;
+
+    if (m_fetchMembersBtn) m_fetchMembersBtn->setEnabled(false);
+    if (m_linksStatusLabel) {
+        m_linksStatusLabel->setText(QString("Searching MusicBrainz for %1...").arg(artistName));
+        m_linksStatusLabel->setVisible(true);
+    }
+    if (m_linksBar) m_linksBar->setVisible(true);
+
+    QUrl searchUrl("https://musicbrainz.org/ws/2/artist/");
+    QUrlQuery q;
+    q.addQueryItem("query", QString("artist:\"%1\"").arg(artistName));
+    q.addQueryItem("limit", "5");
+    q.addQueryItem("fmt", "json");
+    searchUrl.setQuery(q);
+
+    QNetworkRequest req(searchUrl);
+    req.setRawHeader("User-Agent", "Honeycomb/4.7.0 (https://github.com/wobblyman2000/honeycomb)");
+    req.setTransferTimeout(12000);
+
+    QNetworkReply* reply = m_nam->get(req);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, artistName, reqKey]() {
+        const QByteArray body = reply->readAll();
+        const auto err = reply->error();
+        reply->deleteLater();
+
+        auto finishStatus = [this, artistName, reqKey](const QString& msg) {
+            if (m_fetchMembersBtn) m_fetchMembersBtn->setEnabled(true);
+            if (m_linksStatusLabel) {
+                m_linksStatusLabel->setText(msg);
+                m_linksStatusLabel->setVisible(!msg.isEmpty());
+            }
+            if (m_selectedKey == reqKey) {
+                rebuildLinksBar(artistName);
+            }
+        };
+
+        if (err != QNetworkReply::NoError) {
+            finishStatus("MusicBrainz lookup failed");
+            return;
+        }
+
+        const QJsonArray artists = QJsonDocument::fromJson(body).object().value("artists").toArray();
+        QString mbid;
+        for (const QJsonValue& v : artists) {
+            const QJsonObject obj = v.toObject();
+            if (obj.value("name").toString().compare(artistName, Qt::CaseInsensitive) == 0) {
+                mbid = obj.value("id").toString();
+                break;
+            }
+        }
+        if (mbid.isEmpty() && !artists.isEmpty()) {
+            mbid = artists.first().toObject().value("id").toString();
+        }
+        if (mbid.isEmpty()) {
+            finishStatus("Artist not found on MusicBrainz");
+            return;
+        }
+
+        QUrl relUrl(QString("https://musicbrainz.org/ws/2/artist/%1?inc=artist-rels&fmt=json").arg(mbid));
+        QNetworkRequest relReq(relUrl);
+        relReq.setRawHeader("User-Agent", "Honeycomb/4.7.0 (https://github.com/wobblyman2000/honeycomb)");
+        relReq.setTransferTimeout(12000);
+
+        QNetworkReply* relReply = m_nam->get(relReq);
+        connect(relReply, &QNetworkReply::finished, this, [this, relReply, artistName, reqKey, finishStatus]() {
+            const QByteArray rBody = relReply->readAll();
+            const auto rErr = relReply->error();
+            relReply->deleteLater();
+
+            if (rErr != QNetworkReply::NoError) {
+                finishStatus("Could not fetch artist relations");
+                return;
+            }
+
+            const QJsonArray rels = QJsonDocument::fromJson(rBody).object().value("relations").toArray();
+            int added = 0;
+            for (const QJsonValue& rv : rels) {
+                const QJsonObject rel = rv.toObject();
+                const QString type = rel.value("type").toString().toLower();
+                const QString dir = rel.value("direction").toString().toLower();
+                const QString targetName = rel.value("artist").toObject().value("name").toString().trimmed();
+                if (targetName.isEmpty() || targetName.compare(artistName, Qt::CaseInsensitive) == 0) continue;
+
+                QStringList attrs;
+                for (const QJsonValue& av : rel.value("attributes").toArray()) {
+                    const QString a = av.toString().trimmed();
+                    if (!a.isEmpty() && a.compare("original", Qt::CaseInsensitive) != 0 &&
+                        a.compare("past", Qt::CaseInsensitive) != 0) {
+                        attrs.append(a);
+                    }
+                }
+                const QString role = attrs.mid(0, 2).join(", ");
+
+                if (type == "member of band") {
+                    if (dir == "backward") {
+                        // targetName is a member of artistName (band)
+                        if (m_db->addArtistLink(artistName, targetName, "member", role)) ++added;
+                    } else {
+                        // artistName is a member of targetName (band)
+                        if (m_db->addArtistLink(targetName, artistName, "member", role)) ++added;
+                    }
+                } else if (type == "subgroup" || type == "collaboration" || type == "is person") {
+                    if (m_db->addArtistLink(artistName, targetName, "related", role)) ++added;
+                }
+            }
+
+            if (added > 0) {
+                finishStatus(QString("Synced %1 link%2 from MusicBrainz").arg(added).arg(added == 1 ? "" : "s"));
+            } else {
+                finishStatus("No band/member relations found on MusicBrainz");
+            }
+        });
+    });
 }
 
 } // namespace honeycomb

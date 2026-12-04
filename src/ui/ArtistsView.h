@@ -10,6 +10,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QNetworkAccessManager>
 #include <QPushButton>
 #include <QSlider>
 #include <QStackedWidget>
@@ -20,6 +21,8 @@
 
 namespace honeycomb {
 
+class Database;
+
 class ArtistsView : public QWidget {
     Q_OBJECT
 public:
@@ -27,7 +30,9 @@ public:
                          ArtistImageCache* artistImages,
                          QWidget* parent = nullptr);
 
+    void setDatabase(Database* db) { m_db = db; }
     void setTracks(const QVector<Track>& tracks);
+    void jumpToArtist(const QString& artistName);
     AlbumGridView* albumGrid() const { return m_albumGrid; }
 
 signals:
@@ -48,12 +53,18 @@ private:
     void hydrateNextBatch();
     void selectArtist(const QString& artistKey);
     void rebuildTypePills(const QMap<QString, int>& typeCounts, int totalAlbums);
+    void rebuildLinksBar(const QString& artistName);
+    void openAddLinkDialog();
+    void fetchMembersFromMusicBrainz();
     void setDisplayMode(bool coversMode);
     void onArtistImageReady(const QString& artistName, const QPixmap& px);
+    void onArtistLogoReady(const QString& artistName, const QPixmap& px);
     void showArtistContextMenu(const QPoint& pos);
 
     ArtCache* m_artCache = nullptr;
     ArtistImageCache* m_artistImages = nullptr;
+    Database* m_db = nullptr;
+    QNetworkAccessManager* m_nam = nullptr;
 
     // Left artist browser
     QLineEdit* m_filterEdit = nullptr;
@@ -72,6 +83,13 @@ private:
     QPushButton* m_queueAllBtn = nullptr;
     QPushButton* m_setPicBtn = nullptr;
     QPushButton* m_setLogoBtn = nullptr;
+    QPushButton* m_addLinkBtn = nullptr;
+    QPushButton* m_fetchMembersBtn = nullptr;
+
+    // Band members / Member of / Related Artists strip
+    QWidget* m_linksBar = nullptr;
+    QHBoxLayout* m_linksLayout = nullptr;
+    QLabel* m_linksStatusLabel = nullptr;
 
     // Controls bar: type pills + covers/tracks toggle + sort + cover zoom slider
     QWidget* m_pillContainer = nullptr;

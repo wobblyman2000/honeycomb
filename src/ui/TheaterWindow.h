@@ -32,6 +32,7 @@ public:
 
     static QString artistLogosDir();
     static QPixmap findArtistLogo(const QString& artistName, const QString& sampleTrackPath = QString());
+    static QPixmap prepareLogoForDarkBg(const QPixmap& logo);
     static bool saveArtistLogo(const QString& artistName, const QString& srcImagePath);
 
 signals:

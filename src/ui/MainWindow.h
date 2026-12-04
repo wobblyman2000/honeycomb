@@ -404,6 +404,7 @@ private:
     QWidget* m_rightPane = nullptr;
     QTabWidget* m_rightTabs = nullptr;
     QLabel* m_npArtLabel = nullptr;
+    QLabel* m_npLogoLabel = nullptr;
     QLabel* m_npTitleLabel = nullptr;
     QLabel* m_npArtistLabel = nullptr;
     QLabel* m_npAlbumLabel = nullptr;
