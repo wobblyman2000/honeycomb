@@ -16,6 +16,7 @@
 #include "CustomTagsDialog.h"
 #include "DeviceSyncDialog.h"
 #include "DuplicateFinderDialog.h"
+#include "DynamicRangeDialog.h"
 #include "EqualizerDialog.h"
 #include "HighlightRulesDialog.h"
 #include "LibraryHealthDialog.h"
@@ -60,6 +61,7 @@
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
+#include <QProgressDialog>
 #include <QRandomGenerator>
 #include <QTemporaryDir>
 #include <QScrollArea>
@@ -1228,7 +1230,21 @@ void MainWindow::setupUi() {
     qHeaderRow->addWidget(clearQBtn);
     queueTabLayout->addLayout(qHeaderRow);
 
+    auto* queueFilterEdit = new QLineEdit(queueTab);
+    queueFilterEdit->setPlaceholderText("Filter queue...");
+    queueFilterEdit->setClearButtonEnabled(true);
+    queueFilterEdit->setStyleSheet("font-size: 12px; padding: 3px 6px;");
+    queueTabLayout->addWidget(queueFilterEdit);
+
     m_queueList = new QListWidget(queueTab);
+    connect(queueFilterEdit, &QLineEdit::textChanged, this, [this](const QString& q) {
+        const QString needle = q.trimmed();
+        for (int i = 0; i < m_queueList->count(); ++i) {
+            if (auto* item = m_queueList->item(i)) {
+                item->setHidden(!needle.isEmpty() && !item->text().contains(needle, Qt::CaseInsensitive));
+            }
+        }
+    });
     m_queueList->setContextMenuPolicy(Qt::CustomContextMenu);
     m_queueList->setAcceptDrops(true);
     m_queueList->viewport()->setAcceptDrops(true);
@@ -2385,6 +2401,18 @@ void MainWindow::setupUi() {
     connect(m_albumGrid, &AlbumGridView::analyzeReplayGainAlbumRequested, this, [this, activeColForGrid](const Album& alb) {
         if (!m_viewingInbox && m_activeCollectionId.isEmpty()) return;
         openReplayGainScanner(queryTracksForAlbum(activeColForGrid(), alb));
+    });
+    connect(m_albumGrid, &AlbumGridView::analyzeDynamicRangeAlbumRequested, this, [this, activeColForGrid](const Album& alb) {
+        if (!m_viewingInbox && m_activeCollectionId.isEmpty()) return;
+        const auto tracks = queryTracksForAlbum(activeColForGrid(), alb);
+        if (!tracks.isEmpty()) {
+            DynamicRangeDialog dlg(tracks, this);
+            dlg.exec();
+        }
+    });
+    connect(m_albumGrid, &AlbumGridView::copyAlbumsToFolderRequested, this, [this, collectTracksForAlbums](const QVector<Album>& albums) {
+        const auto all = collectTracksForAlbums(albums);
+        if (!all.isEmpty()) copyTracksToFolder(all);
     });
     connect(m_albumGrid, &AlbumGridView::albumAddToPlaylistRequested, this, [this, activeColForGrid](const Album& alb, const QString& plId) {
         if (!m_viewingInbox && m_activeCollectionId.isEmpty()) return;
@@ -5417,6 +5445,7 @@ void MainWindow::setupMenuBar() {
     fileMenu->addSeparator();
     connect(fileMenu->addAction("Backup Library & Settings..."), &QAction::triggered, this, &MainWindow::backupLibrary);
     connect(fileMenu->addAction("Restore Library from Backup..."), &QAction::triggered, this, &MainWindow::restoreLibrary);
+    connect(fileMenu->addAction("Optimize & Compact Database (VACUUM)..."), &QAction::triggered, this, &MainWindow::optimizeDatabase);
     connect(fileMenu->addAction("Export Library / Collection Report (HTML / CSV)..."), &QAction::triggered, this, &MainWindow::exportLibraryReport);
     fileMenu->addSeparator();
     connect(fileMenu->addAction("&Quit"), &QAction::triggered, this, [this]() {
@@ -5523,6 +5552,8 @@ void MainWindow::setupMenuBar() {
     // Tools
     QMenu* toolsMenu = mb->addMenu("&Tools");
     connect(toolsMenu->addAction("Batch Download Missing Cover Art..."), &QAction::triggered, this, &MainWindow::openBatchCoverArtDialog);
+    connect(toolsMenu->addAction("Export Embedded Art → cover.jpg (Album Folders)..."), &QAction::triggered, this, &MainWindow::exportEmbeddedArtToFolders);
+    connect(toolsMenu->addAction("Embed Local Folder Art (cover.jpg) → Audio Files..."), &QAction::triggered, this, &MainWindow::embedFolderArtIntoFiles);
     connect(toolsMenu->addAction("Batch Download Missing Artist Pictures..."), &QAction::triggered, this, [this]() {
         if (!m_artistImageCache) return;
         QStringList artists = m_db.distinctValuesForField(FilterField::AlbumArtist);
@@ -6540,6 +6571,7 @@ void MainWindow::rebuildLibraryMenu() {
     m_libraryMenu->addSeparator();
     connect(m_libraryMenu->addAction("Backup Library & Settings..."), &QAction::triggered, this, &MainWindow::backupLibrary);
     connect(m_libraryMenu->addAction("Restore Library from Backup..."), &QAction::triggered, this, &MainWindow::restoreLibrary);
+    connect(m_libraryMenu->addAction("Optimize & Compact Database (VACUUM)..."), &QAction::triggered, this, &MainWindow::optimizeDatabase);
 }
 
 void MainWindow::switchLibrary(const QString& id) {
@@ -6841,6 +6873,36 @@ void MainWindow::setupShortcuts() {
     addSc("theater_mode", "F11", [this]() { enterTheaterMode(); });
     addSc("mini_player", "Ctrl+Shift+M", [this]() { enterMiniPlayer(); });
     addSc("command_palette", "Ctrl+K", [this]() { openCommandPalette(); });
+
+    // Instant rating (Ctrl+0..Ctrl+5) and Love toggle (Ctrl+L) for currently playing track
+    auto rateCurrent = [this](int rating10) {
+        if (m_queueIndex < 0 || m_queueIndex >= m_queue.size()) return;
+        Track& cur = m_queue[m_queueIndex];
+        cur.rating = rating10;
+        m_db.setTrackRating(cur.id, rating10);
+        if (m_npRating) m_npRating->setRating(rating10);
+        if (m_transportRating) m_transportRating->setRating(rating10);
+        if (m_trackTable) m_trackTable->updateTrackRating(cur.id, rating10);
+        if (m_nowPlayingPage) m_nowPlayingPage->syncRating(rating10);
+        const QString stars = rating10 == 0 ? "Unrated" : QString(rating10 / 2, QChar(0x2605));
+        updateStatusSelection(QString("Rated \"%1\": %2").arg(cur.title, stars));
+    };
+    addSc("rate_0", "Ctrl+0", [rateCurrent]() { rateCurrent(0); });
+    addSc("rate_1", "Ctrl+1", [rateCurrent]() { rateCurrent(2); });
+    addSc("rate_2", "Ctrl+2", [rateCurrent]() { rateCurrent(4); });
+    addSc("rate_3", "Ctrl+3", [rateCurrent]() { rateCurrent(6); });
+    addSc("rate_4", "Ctrl+4", [rateCurrent]() { rateCurrent(8); });
+    addSc("rate_5", "Ctrl+5", [rateCurrent]() { rateCurrent(10); });
+    addSc("toggle_love", "Ctrl+L", [this]() {
+        if (m_queueIndex < 0 || m_queueIndex >= m_queue.size()) return;
+        if (m_npLoveBtn) {
+            m_npLoveBtn->toggle();
+            const Track& cur = m_queue[m_queueIndex];
+            updateStatusSelection(cur.isLoved
+                                      ? QString("❤️ Loved \"%1\"").arg(cur.title)
+                                      : QString("Removed Love from \"%1\"").arg(cur.title));
+        }
+    });
 }
 
 void MainWindow::reloadShortcuts() {
@@ -7952,6 +8014,264 @@ void MainWindow::saveShiftedLrcOffset(int64_t offsetMs) {
         m_theater->setTrack(t, m_currentLyrics);
     }
     updateStatusSelection(QString("Saved shifted lyrics timing to %1").arg(QFileInfo(lrcPath).fileName()));
+}
+
+void MainWindow::optimizeDatabase() {
+    QApplication::setOverrideCursor(Qt::WaitCursor);
+    const Database::OptimizeResult res = m_db.optimizeAndCompact();
+    QApplication::restoreOverrideCursor();
+
+    const double beforeMb = static_cast<double>(res.bytesBefore) / (1024.0 * 1024.0);
+    const double afterMb = static_cast<double>(res.bytesAfter) / (1024.0 * 1024.0);
+    const double savedMb = qMax(0.0, beforeMb - afterMb);
+
+    if (res.ok) {
+        QMessageBox::information(
+            this, "Database Integrity & Optimization",
+            QString("<b>Integrity Check:</b> %1<br>"
+                    "<b>Size Before:</b> %2 MB<br>"
+                    "<b>Size After (VACUUM + ANALYZE):</b> %3 MB<br>"
+                    "<b>Space Reclaimed:</b> %4 MB")
+                .arg(res.integrity.toHtmlEscaped())
+                .arg(beforeMb, 0, 'f', 2)
+                .arg(afterMb, 0, 'f', 2)
+                .arg(savedMb, 0, 'f', 2));
+        updateStatusSelection(QString("Database optimized (%1 MB → %2 MB)").arg(beforeMb, 0, 'f', 2).arg(afterMb, 0, 'f', 2));
+    } else {
+        QMessageBox::warning(
+            this, "Database Optimization Failed",
+            QString("Integrity / Optimization result: %1").arg(res.integrity));
+    }
+}
+
+void MainWindow::copyTracksToFolder(const QVector<Track>& tracks) {
+    if (tracks.isEmpty()) return;
+
+    const QString destRoot = QFileDialog::getExistingDirectory(
+        this, QString("Copy %1 Track(s) to Folder...").arg(tracks.size()),
+        QStandardPaths::writableLocation(QStandardPaths::MusicLocation));
+    if (destRoot.isEmpty()) return;
+
+    auto sanitize = [](QString s) -> QString {
+        s = s.trimmed();
+        if (s.isEmpty()) return "Unknown";
+        static const QRegularExpression bad(R"([\\/:*?"<>|])");
+        s.replace(bad, "_");
+        return s;
+    };
+
+    QProgressDialog progress("Copying tracks...", "Cancel", 0, tracks.size(), this);
+    progress.setWindowModality(Qt::WindowModal);
+    progress.setMinimumDuration(300);
+
+    int copied = 0;
+    int skipped = 0;
+    int failed = 0;
+
+    for (int i = 0; i < tracks.size(); ++i) {
+        if (progress.wasCanceled()) break;
+        const Track& t = tracks[i];
+        progress.setValue(i);
+        progress.setLabelText(QString("Copying %1 / %2: %3").arg(i + 1).arg(tracks.size()).arg(t.title));
+
+        QString srcPath = t.path;
+        if (srcPath.startsWith("cue://") || srcPath.contains("#cue=")) {
+            ++skipped;
+            continue;
+        }
+        const QFileInfo srcFi(srcPath);
+        if (!srcFi.exists() || !srcFi.isFile()) {
+            ++failed;
+            continue;
+        }
+
+        const QString artistDir = sanitize(!t.albumArtist.isEmpty() ? t.albumArtist : t.artist);
+        const QString albumDir = sanitize(t.album);
+        const QString targetDir = QDir(destRoot).filePath(artistDir + "/" + albumDir);
+        QDir().mkpath(targetDir);
+
+        const QString dstPath = QDir(targetDir).filePath(srcFi.fileName());
+        if (QFile::exists(dstPath)) {
+            ++skipped;
+            continue;
+        }
+        if (QFile::copy(srcPath, dstPath)) {
+            ++copied;
+        } else {
+            ++failed;
+        }
+    }
+    progress.setValue(tracks.size());
+
+    updateStatusSelection(QString("Copied %1 track(s) to %2 (%3 skipped, %4 failed)")
+                              .arg(copied).arg(destRoot).arg(skipped).arg(failed));
+    QMessageBox::information(
+        this, "Copy Complete",
+        QString("Copied <b>%1</b> track(s) to:<br>%2<br><br>Skipped (already existed / virtual): %3<br>Failed: %4")
+            .arg(copied).arg(destRoot.toHtmlEscaped()).arg(skipped).arg(failed));
+}
+
+void MainWindow::exportEmbeddedArtToFolders() {
+    const auto ans = QMessageBox::question(
+        this, "Export Embedded Art to cover.jpg",
+        "Scan all library album folders and export embedded album art as cover.jpg "
+        "in every folder that doesn't already have a cover.jpg / folder.jpg file?");
+    if (ans != QMessageBox::Yes) return;
+
+    const QVector<Track> allTracks = m_db.queryTracks(
+        RuleGroup{}, QString{}, SortOrder::AlbumArtistYear, QString{}, QString{}, 0, LimitOrder::Random);
+    QHash<QString, QString> folderToHash;
+    for (const Track& t : allTracks) {
+        if (t.artHash.isEmpty() || t.path.startsWith("cue://") || t.path.contains("#cue=")) continue;
+        const QString dir = QFileInfo(t.path).absolutePath();
+        if (!dir.isEmpty() && !folderToHash.contains(dir)) {
+            folderToHash.insert(dir, t.artHash);
+        }
+    }
+
+    QProgressDialog progress("Exporting cover.jpg to album folders...", "Cancel", 0, folderToHash.size(), this);
+    progress.setWindowModality(Qt::WindowModal);
+    progress.setMinimumDuration(300);
+
+    int exported = 0;
+    int skipped = 0;
+    int idx = 0;
+    for (auto it = folderToHash.cbegin(); it != folderToHash.cend(); ++it, ++idx) {
+        if (progress.wasCanceled()) break;
+        progress.setValue(idx);
+        const QDir d(it.key());
+        if (!d.exists()) { ++skipped; continue; }
+
+        bool hasCover = false;
+        for (const char* name : {"cover.jpg", "cover.jpeg", "cover.png", "folder.jpg", "folder.png"}) {
+            if (d.exists(QString::fromLatin1(name))) { hasCover = true; break; }
+        }
+        if (hasCover) { ++skipped; continue; }
+
+        const QString cached = artFileForHash(it.value());
+        if (cached.isEmpty() || !QFile::exists(cached)) { ++skipped; continue; }
+
+        QImage img(cached);
+        if (!img.isNull() && img.save(d.filePath("cover.jpg"), "JPEG", 92)) {
+            ++exported;
+        } else {
+            ++skipped;
+        }
+    }
+    progress.setValue(folderToHash.size());
+
+    updateStatusSelection(QString("Exported cover.jpg to %1 album folder(s) (%2 skipped)").arg(exported).arg(skipped));
+    QMessageBox::information(
+        this, "Export Embedded Art Complete",
+        QString("Exported <b>cover.jpg</b> to <b>%1</b> album folder(s).<br>Skipped (already had cover or no art): %2")
+            .arg(exported).arg(skipped));
+}
+
+void MainWindow::embedFolderArtIntoFiles() {
+    const auto ans = QMessageBox::question(
+        this, "Embed Local Folder Art into Audio Files",
+        "Scan library tracks that are missing embedded cover art, look for cover.jpg / folder.jpg / front.jpg "
+        "in their album folder, and embed the artwork directly into the audio files?");
+    if (ans != QMessageBox::Yes) return;
+
+    const QVector<Track> allTracks = m_db.queryTracks(
+        RuleGroup{}, QString{}, SortOrder::AlbumArtistYear, QString{}, QString{}, 0, LimitOrder::Random);
+    QVector<Track> missing;
+    for (const Track& t : allTracks) {
+        if (t.artHash.isEmpty() && !t.path.startsWith("cue://") && !t.path.contains("#cue=")) {
+            missing.append(t);
+        }
+    }
+    if (missing.isEmpty()) {
+        QMessageBox::information(this, "Embed Folder Art", "All library tracks already have cover art!");
+        return;
+    }
+
+    QProgressDialog progress("Embedding local folder art into audio files...", "Cancel", 0, missing.size(), this);
+    progress.setWindowModality(Qt::WindowModal);
+    progress.setMinimumDuration(300);
+
+    QHash<QString, QString> folderCoverCache;
+    QHash<QString, QByteArray> coverBytesCache;
+    QHash<QString, QString> coverHashCache;
+    QVector<Track> updated;
+    int embedded = 0;
+
+    auto findFolderCover = [&](const QString& dirPath) -> QString {
+        if (folderCoverCache.contains(dirPath)) return folderCoverCache.value(dirPath);
+        static const QStringList names = {
+            "cover.jpg", "cover.jpeg", "cover.png",
+            "folder.jpg", "folder.jpeg", "folder.png",
+            "front.jpg", "front.jpeg", "front.png"
+        };
+        auto searchDir = [](const QDir& d) -> QString {
+            for (const QString& n : names) {
+                if (d.exists(n)) return d.filePath(n);
+            }
+            const auto entries = d.entryInfoList({"*.jpg", "*.jpeg", "*.png"}, QDir::Files);
+            for (const QFileInfo& fi : entries) {
+                const QString low = fi.fileName().toLower();
+                if (low.contains("cover") || low.contains("folder") || low.contains("front")) {
+                    return fi.absoluteFilePath();
+                }
+            }
+            return {};
+        };
+        QString found = searchDir(QDir(dirPath));
+        if (found.isEmpty()) {
+            QDir parent(dirPath);
+            if (parent.cdUp()) {
+                found = searchDir(parent);
+            }
+        }
+        folderCoverCache.insert(dirPath, found);
+        return found;
+    };
+
+    for (int i = 0; i < missing.size(); ++i) {
+        if (progress.wasCanceled()) break;
+        progress.setValue(i);
+        Track t = missing[i];
+        const QString dir = QFileInfo(t.path).absolutePath();
+        const QString coverPath = findFolderCover(dir);
+        if (coverPath.isEmpty()) continue;
+
+        if (!coverBytesCache.contains(coverPath)) {
+            QFile f(coverPath);
+            if (f.open(QIODevice::ReadOnly)) {
+                const QByteArray bytes = f.readAll();
+                const QString h = saveArtBytesToCache(bytes, m_artCacheDir);
+                coverBytesCache.insert(coverPath, bytes);
+                coverHashCache.insert(coverPath, h);
+            } else {
+                coverBytesCache.insert(coverPath, QByteArray());
+                coverHashCache.insert(coverPath, QString());
+            }
+        }
+        const QByteArray bytes = coverBytesCache.value(coverPath);
+        const QString newHash = coverHashCache.value(coverPath);
+        if (bytes.isEmpty() || newHash.isEmpty()) continue;
+
+        const QString ext = QFileInfo(coverPath).suffix().toLower();
+        const QString mime = (ext == "png") ? "image/png" : "image/jpeg";
+        if (writeEmbeddedCoverArt(t.path, false, bytes, mime)) {
+            t.artHash = newHash;
+            updated.append(t);
+            ++embedded;
+        }
+    }
+    progress.setValue(missing.size());
+
+    if (!updated.isEmpty()) {
+        m_db.updateTracksTags(updated);
+        refreshCurrentView(false);
+    }
+
+    updateStatusSelection(QString("Embedded folder art into %1 audio file(s)").arg(embedded));
+    QMessageBox::information(
+        this, "Embed Folder Art Complete",
+        QString("Embedded local folder artwork into <b>%1</b> of %2 track(s) that were missing art.")
+            .arg(embedded).arg(missing.size()));
 }
 
 } // namespace honeycomb

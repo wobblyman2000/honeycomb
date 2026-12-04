@@ -26,6 +26,14 @@ public:
     bool open(const QString& dbPath);
     void close();
 
+    struct OptimizeResult {
+        bool ok = false;
+        QString integrity;
+        qint64 bytesBefore = 0;
+        qint64 bytesAfter = 0;
+    };
+    OptimizeResult optimizeAndCompact();
+
     // Library Folders
     QStringList libraryFolders() const;
     bool addLibraryFolder(const QString& path);

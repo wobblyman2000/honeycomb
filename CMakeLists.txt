@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(Honeycomb VERSION 4.4.1 LANGUAGES CXX)
+project(Honeycomb VERSION 4.5.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -117,6 +117,8 @@ add_executable(honeycomb
     src/ui/DuplicateFinderDialog.cpp
     src/ui/CommandPaletteDialog.h
     src/ui/CommandPaletteDialog.cpp
+    src/ui/DynamicRangeDialog.h
+    src/ui/DynamicRangeDialog.cpp
     src/ui/RadioPodcastPages.h
     src/ui/RadioPodcastPages.cpp
     src/ui/MusicExplorerPage.h

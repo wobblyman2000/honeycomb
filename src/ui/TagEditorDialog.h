@@ -38,6 +38,10 @@ public:
     const QVector<Track>& updatedTracks() const { return m_tracks; }
     bool hasChanges() const { return m_saved; }
 
+protected:
+    void dragEnterEvent(QDragEnterEvent* event) override;
+    void dropEvent(QDropEvent* event) override;
+
 private slots:
     void onChooseCover();
     void onPickCoverFromFolder();

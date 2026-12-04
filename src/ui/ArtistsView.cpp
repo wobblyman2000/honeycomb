@@ -127,6 +127,29 @@ ArtistsView::ArtistsView(ArtCache* artCache,
     banLay->addLayout(banTextLay, 1);
     rightLay->addWidget(banner);
 
+    // Album-type filter pills
+    auto* pillRow = new QHBoxLayout();
+    pillRow->setSpacing(6);
+    const QStringList pillTypes = {"All", "Studio", "Live", "Compilation", "Box Set", "Soundtrack"};
+    for (const QString& label : pillTypes) {
+        auto* pill = new QPushButton(label, rightPane);
+        pill->setCheckable(true);
+        pill->setChecked(label == "All");
+        pill->setStyleSheet("QPushButton { padding: 3px 10px; font-size: 11px; border-radius: 10px; }");
+        connect(pill, &QPushButton::clicked, this, [this, label, pill]() {
+            m_typeFilter = (label == "All") ? QString() : label;
+            for (QPushButton* b : m_typePillButtons) {
+                if (b != pill) b->setChecked(false);
+            }
+            pill->setChecked(true);
+            if (!m_selectedKey.isEmpty()) selectArtist(m_selectedKey);
+        });
+        m_typePillButtons.append(pill);
+        pillRow->addWidget(pill);
+    }
+    pillRow->addStretch();
+    rightLay->addLayout(pillRow);
+
     m_discogTree = new QTreeWidget(rightPane);
     m_discogTree->setColumnCount(5);
     m_discogTree->setHeaderLabels({"#", "Title / Album", "Year", "Duration", "Rating"});
@@ -393,7 +416,19 @@ void ArtistsView::selectArtist(const QString& artistKey) {
         m_bannerTitle->setVisible(true);
     }
     m_bannerTitle->setText(g.name);
-    m_bannerMeta->setText(QString("%1 album%2  •  %3 track%4")
+
+    int minYr = 9999, maxYr = 0;
+    for (const Track& t : g.tracks) {
+        if (t.year >= 1900 && t.year <= 2099) {
+            minYr = qMin(minYr, t.year);
+            maxYr = qMax(maxYr, t.year);
+        }
+    }
+    const QString yearSpan = (maxYr > 0)
+        ? (minYr == maxYr ? QString("%1  •  ").arg(minYr) : QString("%1–%2  •  ").arg(minYr).arg(maxYr))
+        : QString();
+    m_bannerMeta->setText(QString("%1%2 album%3  •  %4 track%5")
+                              .arg(yearSpan)
                               .arg(g.albumCount)
                               .arg(g.albumCount == 1 ? "" : "s")
                               .arg(g.tracks.size())
@@ -420,6 +455,7 @@ void ArtistsView::selectArtist(const QString& artistKey) {
         QString album;
         int year = 0;
         QString artHash;
+        QString albumType;
         QVector<Track> tracks;
     };
     QHash<QString, AlbumBucket> byAlbum;
@@ -430,11 +466,21 @@ void ArtistsView::selectArtist(const QString& artistKey) {
             b.album = t.album.isEmpty() ? "Unknown Album" : t.album;
             b.year = t.year;
             b.artHash = t.artHash;
+            b.albumType = t.albumType;
+        } else if (b.albumType.isEmpty() && !t.albumType.isEmpty()) {
+            b.albumType = t.albumType;
         }
         b.tracks.append(t);
     }
 
-    QVector<AlbumBucket> albums = byAlbum.values().toVector();
+    QVector<AlbumBucket> albums;
+    for (const auto& b : byAlbum) {
+        if (!m_typeFilter.isEmpty()) {
+            const QString effType = b.albumType.trimmed().isEmpty() ? QStringLiteral("Studio") : b.albumType;
+            if (!effType.contains(m_typeFilter, Qt::CaseInsensitive)) continue;
+        }
+        albums.append(b);
+    }
     std::sort(albums.begin(), albums.end(), [](const AlbumBucket& a, const AlbumBucket& b) {
         if (a.year != b.year) return a.year < b.year;
         return a.album.compare(b.album, Qt::CaseInsensitive) < 0;

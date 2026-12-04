@@ -11,6 +11,8 @@
 #include <QDialogButtonBox>
 #include <QDir>
 #include <QDirIterator>
+#include <QDragEnterEvent>
+#include <QDropEvent>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -24,6 +26,7 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMessageBox>
+#include <QMimeData>
 #include <QSet>
 #include <QPixmap>
 #include <QPlainTextEdit>
@@ -33,6 +36,7 @@
 #include <QSplitter>
 #include <QTabWidget>
 #include <QTableWidget>
+#include <QUrl>
 #include <QVBoxLayout>
 
 #include <taglib/attachedpictureframe.h>
@@ -269,6 +273,7 @@ TagEditorDialog::TagEditorDialog(const QVector<Track>& tracks,
     m_originalTracks = m_tracks;
 
     setWindowTitle(m_batch ? QString("Tag Editor — %1 Tracks").arg(m_tracks.size()) : "Tag Editor");
+    setAcceptDrops(true);
     resize(m_batch ? 1180 : 760, m_batch ? 780 : 660);
     setMinimumSize(680, 540);
 
@@ -1263,6 +1268,67 @@ void TagEditorDialog::onSave() {
 
     m_saved = true;
     accept();
+}
+
+void TagEditorDialog::dragEnterEvent(QDragEnterEvent* event) {
+    if (event->mimeData()->hasUrls()) {
+        for (const QUrl& url : event->mimeData()->urls()) {
+            const QString ext = QFileInfo(url.toLocalFile()).suffix().toLower();
+            if (ext == "jpg" || ext == "jpeg" || ext == "png" || ext == "webp" || ext == "bmp") {
+                event->acceptProposedAction();
+                return;
+            }
+        }
+    }
+    if (event->mimeData()->hasImage()) {
+        event->acceptProposedAction();
+        return;
+    }
+    QDialog::dragEnterEvent(event);
+}
+
+void TagEditorDialog::dropEvent(QDropEvent* event) {
+    if (event->mimeData()->hasUrls()) {
+        for (const QUrl& url : event->mimeData()->urls()) {
+            const QString path = url.toLocalFile();
+            const QString ext = QFileInfo(path).suffix().toLower();
+            if (ext == "jpg" || ext == "jpeg" || ext == "png" || ext == "webp" || ext == "bmp") {
+                QFile f(path);
+                if (f.open(QIODevice::ReadOnly)) {
+                    const QByteArray bytes = f.readAll();
+                    QImage img;
+                    if (img.loadFromData(bytes)) {
+                        m_newArtBytes = bytes;
+                        m_newArtMime = (ext == "png") ? "image/png" : "image/jpeg";
+                        m_artAction = ArtAction::Replace;
+                        m_currentFullArt = QPixmap::fromImage(img);
+                        m_artPreview->setPixmap(m_currentFullArt.scaled(160, 160, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+                        m_artStatusLabel->setText(QString("%1×%2 px (dropped)").arg(img.width()).arg(img.height()));
+                        event->acceptProposedAction();
+                        return;
+                    }
+                }
+            }
+        }
+    }
+    if (event->mimeData()->hasImage()) {
+        const QImage img = qvariant_cast<QImage>(event->mimeData()->imageData());
+        if (!img.isNull()) {
+            QByteArray bytes;
+            QBuffer buf(&bytes);
+            buf.open(QIODevice::WriteOnly);
+            img.save(&buf, "JPEG", 92);
+            m_newArtBytes = bytes;
+            m_newArtMime = "image/jpeg";
+            m_artAction = ArtAction::Replace;
+            m_currentFullArt = QPixmap::fromImage(img);
+            m_artPreview->setPixmap(m_currentFullArt.scaled(160, 160, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+            m_artStatusLabel->setText(QString("%1×%2 px (dropped)").arg(img.width()).arg(img.height()));
+            event->acceptProposedAction();
+            return;
+        }
+    }
+    QDialog::dropEvent(event);
 }
 
 } // namespace honeycomb

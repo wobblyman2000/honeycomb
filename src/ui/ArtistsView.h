@@ -66,6 +66,8 @@ private:
     QHash<QString, ArtistGroup> m_groups;
     QStringList m_sortedKeys;
     QString m_selectedKey;
+    QString m_typeFilter; // empty = All
+    QVector<QPushButton*> m_typePillButtons;
     QVector<Track> m_currentArtistTracks;
 };
 

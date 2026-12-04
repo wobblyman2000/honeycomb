@@ -114,6 +114,8 @@ signals:
     void searchCoverArtRequested(const honeycomb::Album& album);
     void analyzeReplayGainAlbumRequested(const honeycomb::Album& album);
     void analyzeReplayGainAlbumsRequested(const QVector<honeycomb::Album>& albums);
+    void analyzeDynamicRangeAlbumRequested(const honeycomb::Album& album);
+    void copyAlbumsToFolderRequested(const QVector<honeycomb::Album>& albums);
     void albumAddToPlaylistRequested(const honeycomb::Album& album, const QString& playlistId);
     void albumAddToNewPlaylistRequested(const honeycomb::Album& album);
     void artworkSizeChanged(int newSizePx);

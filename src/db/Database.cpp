@@ -2509,4 +2509,34 @@ QVector<Database::StatItem> Database::queryTopGenres(int64_t sinceEpoch, int lim
     return out;
 }
 
+Database::OptimizeResult Database::optimizeAndCompact() {
+    OptimizeResult res;
+    QMutexLocker lock(&m_mutex);
+    if (!m_db) return res;
+
+    const char* rawPath = sqlite3_db_filename(m_db, "main");
+    const QString dbPath = rawPath ? QString::fromUtf8(rawPath) : QString();
+    if (!dbPath.isEmpty()) {
+        res.bytesBefore = QFileInfo(dbPath).size();
+    }
+
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(m_db, "PRAGMA integrity_check;", -1, &stmt, nullptr) == SQLITE_OK) {
+        if (sqlite3_step(stmt) == SQLITE_ROW) {
+            res.integrity = colText(stmt, 0);
+        }
+        sqlite3_finalize(stmt);
+    }
+
+    sqlite3_exec(m_db, "PRAGMA wal_checkpoint(TRUNCATE);", nullptr, nullptr, nullptr);
+    const int vacRc = sqlite3_exec(m_db, "VACUUM;", nullptr, nullptr, nullptr);
+    sqlite3_exec(m_db, "ANALYZE;", nullptr, nullptr, nullptr);
+
+    if (!dbPath.isEmpty()) {
+        res.bytesAfter = QFileInfo(dbPath).size();
+    }
+    res.ok = (vacRc == SQLITE_OK && res.integrity.compare("ok", Qt::CaseInsensitive) == 0);
+    return res;
+}
+
 } // namespace honeycomb

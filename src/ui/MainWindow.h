@@ -98,6 +98,10 @@ private:
     void openBookletOrNotes(const QStringList& files);
     void startSmartRadioFromAlbum(const Album& album);
     void saveShiftedLrcOffset(int64_t offsetMs);
+    void optimizeDatabase();
+    void copyTracksToFolder(const QVector<Track>& tracks);
+    void exportEmbeddedArtToFolders();
+    void embedFolderArtIntoFiles();
 
     void openAlbumDrawer(const Album& album);
     void closeAlbumDrawer();
