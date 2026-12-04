@@ -79,6 +79,10 @@ void ThemeManager::applyPreferences(QApplication* app, const UiPreferences& pref
     }
     appFont.setPointSize(qBound(7, prefs.baseFontSizePt, 18));
     app->setFont(appFont);
+    app->setFont(appFont, "QMenu");
+    app->setFont(appFont, "QComboMenuItem");
+    app->setFont(appFont, "QComboBox");
+    app->setFont(appFont, "QAbstractItemView");
 
     const QColor accent(prefs.accentHex.isEmpty() ? "#f5a623" : prefs.accentHex);
     const QString acc = accent.name();
@@ -159,6 +163,9 @@ void ThemeManager::applyPreferences(QApplication* app, const UiPreferences& pref
             color: %3;
             font-size: %8pt;
         }
+        QComboBox {
+            combobox-popup: 0;
+        }
         QComboBox QAbstractItemView {
             background: %1;
             border: 1px solid %2;
@@ -172,6 +179,9 @@ void ThemeManager::applyPreferences(QApplication* app, const UiPreferences& pref
             font-size: %8pt;
             padding: 4px 8px;
             min-height: 20px;
+        }
+        QMenu {
+            font-size: %8pt;
         }
         QPushButton {
             background: %4;
