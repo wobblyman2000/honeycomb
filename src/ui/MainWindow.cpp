@@ -18,6 +18,7 @@
 #include "DuplicateFinderDialog.h"
 #include "DynamicRangeDialog.h"
 #include "EqualizerDialog.h"
+#include "HelpDialog.h"
 #include "HighlightRulesDialog.h"
 #include "LibraryHealthDialog.h"
 #include "LyricsEditorDialog.h"
@@ -5611,12 +5612,22 @@ void MainWindow::setupMenuBar() {
 
     // Help
     QMenu* helpMenu = mb->addMenu("&Help");
+    auto openUserGuide = [this]() {
+        HelpDialog dlg(this);
+        dlg.exec();
+    };
+    connect(helpMenu->addAction("🍯 Honeycomb User Guide...\tF1"), &QAction::triggered, this, openUserGuide);
+    auto* helpSc = new QShortcut(QKeySequence::HelpContents, this);
+    helpSc->setContext(Qt::WindowShortcut);
+    connect(helpSc, &QShortcut::activated, this, openUserGuide);
+    connect(helpMenu->addAction("Keyboard Shortcuts..."), &QAction::triggered, this, &MainWindow::openShortcutsDialog);
+    helpMenu->addSeparator();
     connect(helpMenu->addAction("About Honeycomb"), &QAction::triggered, this, [this]() {
         QMessageBox::about(
             this, "About Honeycomb",
             QString("<b>Honeycomb %1</b><br><br>"
                     "High-performance Linux music library manager & audiophile player.<br>"
-                    "Press <b>Ctrl+M</b> anytime to toggle the top menu bar.")
+                    "Press <b>F1</b> for the complete User Guide, or <b>Ctrl+M</b> to toggle the top menu bar.")
                 .arg(qApp->applicationVersion()));
     });
 }
