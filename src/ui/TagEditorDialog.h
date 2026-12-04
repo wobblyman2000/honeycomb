@@ -11,6 +11,7 @@ class QCheckBox;
 class QComboBox;
 class QLabel;
 class QLineEdit;
+class QPlainTextEdit;
 class QSpinBox;
 class QTableWidget;
 
@@ -38,11 +39,15 @@ public:
 
 private slots:
     void onChooseCover();
+    void onPasteCover();
+    void onSaveCoverAs();
     void onRemoveCover();
     void onApplyBatchToTable();
     void onAutoNumberTracks();
     void onTitleCaseTitles();
     void onGuessFromFilename();
+    void onCopyArtistToAlbumArtist();
+    void onRevertChanges();
     void onSave();
 
 private:
@@ -50,7 +55,9 @@ private:
 
     void populateTrackTable();
     void syncTableToTracks();
+    void loadLyricsForRow(int row);
 
+    QVector<Track> m_originalTracks;
     QVector<Track> m_tracks;
     Database* m_db = nullptr;
     ArtCache* m_artCache = nullptr;
@@ -61,6 +68,7 @@ private:
     ArtAction m_artAction = ArtAction::Keep;
     QByteArray m_newArtBytes;
     QString m_newArtMime;
+    QPixmap m_currentFullArt;
 
     QLabel* m_artPreview = nullptr;
     QLabel* m_artStatusLabel = nullptr;
@@ -101,8 +109,25 @@ private:
     QCheckBox* m_chkBpm = nullptr;
     QSpinBox* m_spinBpm = nullptr;
 
+    QCheckBox* m_chkComposer = nullptr;
+    QLineEdit* m_editComposer = nullptr;
+
+    QCheckBox* m_chkPublisher = nullptr;
+    QLineEdit* m_editPublisher = nullptr;
+
+    QCheckBox* m_chkGrouping = nullptr;
+    QLineEdit* m_editGrouping = nullptr;
+
+    QCheckBox* m_chkComment = nullptr;
+    QLineEdit* m_editComment = nullptr;
+
     QCheckBox* m_chkCompilation = nullptr;
     QCheckBox* m_editCompilation = nullptr;
+
+    QPlainTextEdit* m_lyricsEdit = nullptr;
+    QLabel* m_lyricsTrackLabel = nullptr;
+    int m_lyricsTrackIdx = 0;
+    bool m_lyricsDirty = false;
 
     QTableWidget* m_trackTable = nullptr;
 };

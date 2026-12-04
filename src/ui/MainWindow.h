@@ -35,6 +35,7 @@
 #include "ui/ThemeManager.h"
 #include "ui/ThumbnailBrowser.h"
 #include "ui/TrackTableView.h"
+#include "ui/VuMeterWidget.h"
 #include "ui/WaveformWidget.h"
 
 #include <QCheckBox>
@@ -444,6 +445,7 @@ private:
     QSlider* m_seekSlider = nullptr;
     QLabel* m_timeLabel = nullptr;
     QSlider* m_volumeSlider = nullptr;
+    VuMeterWidget* m_vuMeter = nullptr;
     QPushButton* m_castBtn = nullptr;
     QMenu* m_castMenu = nullptr;
 

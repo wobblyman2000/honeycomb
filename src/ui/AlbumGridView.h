@@ -76,6 +76,8 @@ public:
     int artworkSize() const { return m_artSize; }
     static void setSquareCovers(bool square);
     static bool squareCovers();
+    static void setShowBadges(bool show);
+    static bool showBadges();
     void setAvailableAlbumTypes(const QStringList& types) { m_customAlbumTypes = types; }
     void setAvailablePlaylists(const QVector<QPair<QString, QString>>& playlists) { m_playlists = playlists; }
     void setInboxMode(bool inbox) { m_inboxMode = inbox; }

@@ -242,6 +242,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
         if (m_miniPlayer) m_miniPlayer->setPlaybackState(st);
         if (m_compactPlayer) m_compactPlayer->setPlaying(st == AudioEngine::State::Playing);
         if (m_spectrum) m_spectrum->setPlaying(st == AudioEngine::State::Playing);
+        if (m_vuMeter) m_vuMeter->setPlaying(st == AudioEngine::State::Playing);
         if (m_autoTheaterTimer) {
             if (st == AudioEngine::State::Playing && m_autoTheaterMode && !m_autoTheaterDismissedForTrack) {
                 if (!(m_theater && m_theater->isVisible())) {
@@ -1543,6 +1544,26 @@ void MainWindow::setupUi() {
             QSettings("Honeycomb", "Honeycomb").setValue("ui/panels/spectrum", on);
         });
 
+        QAction* vuAct = panelsMenu->addAction("Stereo Peak VU Meter (Transport Bar)");
+        vuAct->setCheckable(true);
+        const bool showVu = QSettings("Honeycomb", "Honeycomb").value("ui/showVuMeter", true).toBool();
+        vuAct->setChecked(showVu);
+        connect(vuAct, &QAction::toggled, this, [this](bool on) {
+            if (m_vuMeter) m_vuMeter->setVisible(on);
+            QSettings("Honeycomb", "Honeycomb").setValue("ui/showVuMeter", on);
+        });
+
+        QAction* badgesAct = panelsMenu->addAction("Album Cover Badges (CDs / Type / Format)");
+        badgesAct->setCheckable(true);
+        const bool showBadges = QSettings("Honeycomb", "Honeycomb").value("ui/albumCoverBadges", true).toBool();
+        AlbumGridView::setShowBadges(showBadges);
+        badgesAct->setChecked(showBadges);
+        connect(badgesAct, &QAction::toggled, this, [this](bool on) {
+            AlbumGridView::setShowBadges(on);
+            QSettings("Honeycomb", "Honeycomb").setValue("ui/albumCoverBadges", on);
+            if (m_albumGrid) m_albumGrid->viewport()->update();
+        });
+
         m_actQueueLyrics = panelsMenu->addAction("Queue / Lyrics / Details Tabs");
         m_actQueueLyrics->setCheckable(true);
         m_actQueueLyrics->setChecked(showQueueLyrics);
@@ -1747,6 +1768,11 @@ void MainWindow::setupUi() {
     QAction* shuffleAlbAct = audioMenu->addAction("Shuffle Albums in Collection");
     shuffleAlbAct->setCheckable(true);
     shuffleAlbAct->setChecked(m_shuffleAlbums);
+    connect(audioMenu, &QMenu::aboutToShow, this, [this, shuffleAlbAct]() {
+        shuffleAlbAct->blockSignals(true);
+        shuffleAlbAct->setChecked(m_shuffleAlbums);
+        shuffleAlbAct->blockSignals(false);
+    });
     connect(shuffleAlbAct, &QAction::toggled, this, [this](bool on) {
         m_shuffleAlbums = on;
         QSettings("Honeycomb", "Honeycomb").setValue("playback/shuffleAlbums", on);
@@ -1757,6 +1783,10 @@ void MainWindow::setupUi() {
     connect(m_actWebRemote, &QAction::triggered, this, &MainWindow::toggleWebRemote);
 
     audioBtn->setMenu(audioMenu);
+
+    m_vuMeter = new VuMeterWidget(transportBar);
+    m_vuMeter->setVisible(audioSettings.value("ui/showVuMeter", true).toBool());
+    m_vuMeter->setVolume(m_volumeSlider->value());
 
     m_castBtn = new QPushButton("Cast ▾", transportBar);
     m_castBtn->setToolTip("Cast audio to Google / Chromecast speakers");
@@ -1815,6 +1845,7 @@ void MainWindow::setupUi() {
     tLayout->addWidget(m_transportRating);
     tLayout->addWidget(new QLabel("🔊", transportBar));
     tLayout->addWidget(m_volumeSlider);
+    tLayout->addWidget(m_vuMeter);
     tLayout->addWidget(audioBtn);
     tLayout->addWidget(m_castBtn);
     tLayout->addWidget(theaterBtn);
@@ -2580,6 +2611,7 @@ void MainWindow::setupUi() {
     connect(m_repeatBtn, &QPushButton::toggled, this, [this](bool on) { m_repeat = on; });
     connect(m_volumeSlider, &QSlider::valueChanged, this, [this](int val) {
         activeSetVolume(val);
+        if (m_vuMeter) m_vuMeter->setVolume(val);
         if (m_mpris) m_mpris->setVolume(val / 100.0);
     });
 
@@ -3168,14 +3200,42 @@ void MainWindow::refreshCurrentView(bool resetColumnBrowser) {
     const QString inboxNote = m_viewingInbox ? QString(" in Inbox") : QString();
     const QString thumbNote = thumbActive ? QString("  [%1]").arg(m_thumbBrowser->activeFilterSummary()) : QString();
 
+    int limitMinutes = 0;
+    int limitMb = 0;
+    if (!m_viewingInbox && !active.id.isEmpty()) {
+        QSettings limS("Honeycomb", "Honeycomb");
+        limitMinutes = limS.value("collectionLimits/" + active.id + "/minutes", 0).toInt();
+        limitMb = limS.value("collectionLimits/" + active.id + "/mb", 0).toInt();
+    }
+    auto applyCollectionLimits = [&](const QVector<Track>& in) -> QVector<Track> {
+        if (limitMinutes <= 0 && limitMb <= 0) return in;
+        const int64_t maxMs = int64_t(limitMinutes) * 60000;
+        const int64_t maxBytes = int64_t(limitMb) * 1024 * 1024;
+        int64_t accMs = 0;
+        int64_t accBytes = 0;
+        QVector<Track> out;
+        out.reserve(in.size());
+        for (const Track& t : in) {
+            const int64_t tBytes = t.fileSize > 0 ? t.fileSize : QFileInfo(t.path).size();
+            if (maxMs > 0 && !out.isEmpty() && (accMs + t.durationMs) > maxMs) break;
+            if (maxBytes > 0 && !out.isEmpty() && (accBytes + tBytes) > maxBytes) break;
+            out.append(t);
+            accMs += t.durationMs;
+            accBytes += tBytes;
+        }
+        return out;
+    };
+    const bool hasDurOrSizeLimit = (limitMinutes > 0 || limitMb > 0);
+
     if (mode == ViewMode::AlbumCovers) {
         m_viewStack->setCurrentWidget(m_albumGrid);
         m_albumGrid->setInboxMode(m_viewingInbox);
         m_albumGrid->setAvailableAlbumTypes(m_db.distinctAlbumTypes());
         QVector<Album> rawAlbums;
-        if (m_viewingInbox || thumbActive) {
-            const auto filtered = filterTracksByThumb(
-                m_viewingInbox ? queryInboxFiltered() : m_db.queryTracks(rules, search, sort));
+        if (m_viewingInbox || thumbActive || hasDurOrSizeLimit) {
+            const auto filtered = applyCollectionLimits(filterTracksByThumb(
+                m_viewingInbox ? queryInboxFiltered()
+                               : m_db.queryTracks(rules, search, sort, QString(), QString(), active.limitCount, active.limitOrder)));
             rawAlbums = albumsFromTracks(filtered);
         } else {
             rawAlbums = groupByFolder
@@ -3199,11 +3259,11 @@ void MainWindow::refreshCurrentView(bool resetColumnBrowser) {
         updateStatusSelection(QString("%1 %2%3%4").arg(albums.size()).arg(groupByFolder ? "folders" : "albums", inboxNote, thumbNote));
     } else if (mode == ViewMode::AlbumAndTracks) {
         m_viewStack->setCurrentWidget(m_albumTracks);
-        const auto tracks = filterTracksByThumb(
+        const auto tracks = applyCollectionLimits(filterTracksByThumb(
             m_viewingInbox
                 ? queryInboxFiltered()
-                : m_db.queryTracks(rules, search, sort, QString(), QString(), active.limitCount, active.limitOrder));
-        const auto rawAlbums = (m_viewingInbox || thumbActive)
+                : m_db.queryTracks(rules, search, sort, QString(), QString(), active.limitCount, active.limitOrder)));
+        const auto rawAlbums = (m_viewingInbox || thumbActive || hasDurOrSizeLimit)
                                    ? albumsFromTracks(tracks)
                                    : (groupByFolder
                                           ? m_db.queryFoldersAsAlbums(rules, search, sort)
@@ -3218,20 +3278,20 @@ void MainWindow::refreshCurrentView(bool resetColumnBrowser) {
     } else if (mode == ViewMode::Artists) {
         m_viewStack->setCurrentWidget(m_artistsView);
         const auto tracks = filterTracksByAlpha(
-            filterTracksByThumb(
+            applyCollectionLimits(filterTracksByThumb(
                 m_viewingInbox
                     ? queryInboxFiltered()
-                    : m_db.queryTracks(rules, search, sort, QString(), QString(), active.limitCount, active.limitOrder)),
+                    : m_db.queryTracks(rules, search, sort, QString(), QString(), active.limitCount, active.limitOrder))),
             false);
         m_artistsView->setTracks(tracks);
         updateStatusSelection(QString("%1 tracks (Artists View)%2%3").arg(tracks.size()).arg(inboxNote, thumbNote));
     } else {
         m_viewStack->setCurrentWidget(m_trackTable);
         const auto tracks = filterTracksByAlpha(
-            filterTracksByThumb(
+            applyCollectionLimits(filterTracksByThumb(
                 m_viewingInbox
                     ? queryInboxFiltered()
-                    : m_db.queryTracks(rules, search, sort, QString(), QString(), active.limitCount, active.limitOrder)),
+                    : m_db.queryTracks(rules, search, sort, QString(), QString(), active.limitCount, active.limitOrder))),
             alphaByTitle);
         m_trackTable->setTracks(tracks);
         updateStatusSelection(QString("%1 tracks%2%3").arg(tracks.size()).arg(inboxNote, thumbNote));

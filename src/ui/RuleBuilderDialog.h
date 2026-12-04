@@ -62,6 +62,8 @@ private:
     QCheckBox* m_colBrowserCheck = nullptr;
     QCheckBox* m_groupByFolderCheck = nullptr;
     QSpinBox* m_limitSpin = nullptr;
+    QSpinBox* m_limitMinutesSpin = nullptr;
+    QSpinBox* m_limitMbSpin = nullptr;
     QComboBox* m_limitOrderCombo = nullptr;
     QVBoxLayout* m_rulesLayout = nullptr;
     QVector<RuleRowWidget> m_rows;

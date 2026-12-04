@@ -10,6 +10,7 @@
 #include <QPixmap>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QSettings>
 #include <QUuid>
 
 namespace honeycomb {
@@ -157,13 +158,30 @@ RuleBuilderDialog::RuleBuilderDialog(const Collection& initial,
     viewLayout->addStretch();
     root->addWidget(viewGroup);
 
-    auto* limitGroup = new QGroupBox("Track Limit (Smart Playlists)", this);
+    auto* limitGroup = new QGroupBox("Limits (Smart Playlists / Mixes)", this);
     auto* limitLayout = new QHBoxLayout(limitGroup);
     m_limitSpin = new QSpinBox(limitGroup);
     m_limitSpin->setRange(0, 10000);
     m_limitSpin->setSpecialValueText("Unlimited");
     m_limitSpin->setSuffix(" tracks");
     m_limitSpin->setValue(initial.limitCount);
+
+    QSettings limS("Honeycomb", "Honeycomb");
+    const int initMin = initial.id.isEmpty() ? 0 : limS.value("collectionLimits/" + initial.id + "/minutes", 0).toInt();
+    const int initMb = initial.id.isEmpty() ? 0 : limS.value("collectionLimits/" + initial.id + "/mb", 0).toInt();
+
+    m_limitMinutesSpin = new QSpinBox(limitGroup);
+    m_limitMinutesSpin->setRange(0, 10000);
+    m_limitMinutesSpin->setSpecialValueText("Off");
+    m_limitMinutesSpin->setSuffix(" min");
+    m_limitMinutesSpin->setValue(initMin);
+
+    m_limitMbSpin = new QSpinBox(limitGroup);
+    m_limitMbSpin->setRange(0, 200000);
+    m_limitMbSpin->setSingleStep(100);
+    m_limitMbSpin->setSpecialValueText("Off");
+    m_limitMbSpin->setSuffix(" MB");
+    m_limitMbSpin->setValue(initMb);
 
     m_limitOrderCombo = new QComboBox(limitGroup);
     m_limitOrderCombo->addItem("Default Sort", static_cast<int>(LimitOrder::Default));
@@ -174,9 +192,13 @@ RuleBuilderDialog::RuleBuilderDialog(const Collection& initial,
     m_limitOrderCombo->addItem("Recently Added", static_cast<int>(LimitOrder::RecentlyAdded));
     m_limitOrderCombo->setCurrentIndex(static_cast<int>(initial.limitOrder));
 
-    limitLayout->addWidget(new QLabel("Limit to:", limitGroup));
+    limitLayout->addWidget(new QLabel("Tracks:", limitGroup));
     limitLayout->addWidget(m_limitSpin);
-    limitLayout->addSpacing(12);
+    limitLayout->addWidget(new QLabel("Duration:", limitGroup));
+    limitLayout->addWidget(m_limitMinutesSpin);
+    limitLayout->addWidget(new QLabel("Size:", limitGroup));
+    limitLayout->addWidget(m_limitMbSpin);
+    limitLayout->addSpacing(8);
     limitLayout->addWidget(new QLabel("Pick by:", limitGroup));
     limitLayout->addWidget(m_limitOrderCombo);
     limitLayout->addStretch();
@@ -383,6 +405,11 @@ Collection RuleBuilderDialog::resultCollection() const {
     c.groupByFolder = m_groupByFolderCheck->isChecked();
     c.limitCount = m_limitSpin->value();
     c.limitOrder = static_cast<LimitOrder>(m_limitOrderCombo->currentData().toInt());
+    if (m_limitMinutesSpin && m_limitMbSpin) {
+        QSettings limS("Honeycomb", "Honeycomb");
+        limS.setValue("collectionLimits/" + c.id + "/minutes", m_limitMinutesSpin->value());
+        limS.setValue("collectionLimits/" + c.id + "/mb", m_limitMbSpin->value());
+    }
 
     c.rules = RuleGroup{};
     c.rules.logic = static_cast<RuleGroup::Logic>(m_logicCombo->currentData().toInt());

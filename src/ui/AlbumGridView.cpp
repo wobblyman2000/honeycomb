@@ -158,6 +158,7 @@ QMimeData* AlbumGridModel::mimeData(const QModelIndexList& indexes) const {
 
 namespace {
 bool g_squareAlbumCovers = true;
+bool g_showAlbumBadges = true;
 }
 
 void AlbumGridView::setSquareCovers(bool square) {
@@ -166,6 +167,14 @@ void AlbumGridView::setSquareCovers(bool square) {
 
 bool AlbumGridView::squareCovers() {
     return g_squareAlbumCovers;
+}
+
+void AlbumGridView::setShowBadges(bool show) {
+    g_showAlbumBadges = show;
+}
+
+bool AlbumGridView::showBadges() {
+    return g_showAlbumBadges;
 }
 
 AlbumGridDelegate::AlbumGridDelegate(ArtCache* artCache, int* artSizePtr, QListView* view, QObject* parent)
@@ -248,37 +257,62 @@ void AlbumGridDelegate::paint(QPainter* painter, const QStyleOptionViewItem& opt
         painter->drawRoundedRect(artRect, 8, 8);
     }
 
-    const int discCount = index.data(AlbumGridModel::DiscCountRole).toInt();
-    if (discCount > 1) {
-        const QString badge = QString("%1 CDs").arg(discCount);
-        QFont bFont = option.font;
-        bFont.setPointSizeF(bFont.pointSizeF() * 0.78);
-        bFont.setBold(true);
-        painter->setFont(bFont);
-        const int bw = QFontMetrics(bFont).horizontalAdvance(badge) + 12;
-        const QRect bRect(artRect.right() - bw - 6, artRect.top() + 6, bw, 18);
-        painter->setBrush(QColor(16, 17, 22, 210));
-        painter->setPen(QPen(QColor("#f5a623"), 1));
-        painter->drawRoundedRect(bRect, 5, 5);
-        painter->setPen(QColor("#f5a623"));
-        painter->drawText(bRect, Qt::AlignCenter, badge);
-    }
+    if (AlbumGridView::showBadges()) {
+        const int discCount = index.data(AlbumGridModel::DiscCountRole).toInt();
+        if (discCount > 1) {
+            const QString badge = QString("%1 CDs").arg(discCount);
+            QFont bFont = option.font;
+            bFont.setPointSizeF(bFont.pointSizeF() * 0.78);
+            bFont.setBold(true);
+            painter->setFont(bFont);
+            const int bw = QFontMetrics(bFont).horizontalAdvance(badge) + 12;
+            const QRect bRect(artRect.right() - bw - 6, artRect.top() + 6, bw, 18);
+            painter->setBrush(QColor(16, 17, 22, 210));
+            painter->setPen(QPen(QColor("#f5a623"), 1));
+            painter->drawRoundedRect(bRect, 5, 5);
+            painter->setPen(QColor("#f5a623"));
+            painter->drawText(bRect, Qt::AlignCenter, badge);
+        }
 
-    const QString albumType = index.data(AlbumGridModel::AlbumTypeRole).toString();
-    if (!albumType.isEmpty()) {
-        QFont tFont = option.font;
-        tFont.setPointSizeF(tFont.pointSizeF() * 0.76);
-        tFont.setBold(true);
-        painter->setFont(tFont);
-        const int maxW = discCount > 1 ? (artRect.width() - 68) : (artRect.width() - 12);
-        const QString elidedBadge = QFontMetrics(tFont).elidedText(albumType, Qt::ElideRight, qMax(30, maxW - 12));
-        const int tw = qMin(maxW, QFontMetrics(tFont).horizontalAdvance(elidedBadge) + 12);
-        const QRect tRect(artRect.left() + 6, artRect.top() + 6, tw, 18);
-        painter->setBrush(QColor(16, 17, 22, 210));
-        painter->setPen(QPen(QColor("#7dd3fc"), 1));
-        painter->drawRoundedRect(tRect, 5, 5);
-        painter->setPen(QColor("#7dd3fc"));
-        painter->drawText(tRect, Qt::AlignCenter, elidedBadge);
+        const QString albumType = index.data(AlbumGridModel::AlbumTypeRole).toString();
+        if (!albumType.isEmpty()) {
+            QFont tFont = option.font;
+            tFont.setPointSizeF(tFont.pointSizeF() * 0.76);
+            tFont.setBold(true);
+            painter->setFont(tFont);
+            const int maxW = discCount > 1 ? (artRect.width() - 68) : (artRect.width() - 12);
+            const QString elidedBadge = QFontMetrics(tFont).elidedText(albumType, Qt::ElideRight, qMax(30, maxW - 12));
+            const int tw = qMin(maxW, QFontMetrics(tFont).horizontalAdvance(elidedBadge) + 12);
+            const QRect tRect(artRect.left() + 6, artRect.top() + 6, tw, 18);
+            painter->setBrush(QColor(16, 17, 22, 210));
+            painter->setPen(QPen(QColor("#7dd3fc"), 1));
+            painter->drawRoundedRect(tRect, 5, 5);
+            painter->setPen(QColor("#7dd3fc"));
+            painter->drawText(tRect, Qt::AlignCenter, elidedBadge);
+        }
+
+        if (const auto* mdl = qobject_cast<const AlbumGridModel*>(index.model())) {
+            if (const Album* alb = mdl->albumAt(index.row()); alb && !alb->firstTrackPath.isEmpty()) {
+                QString p = alb->firstTrackPath;
+                const int cueIdx = p.indexOf("#cue=");
+                if (cueIdx > 0) p = p.left(cueIdx);
+                const QString ext = QFileInfo(p).suffix().toUpper();
+                if (!ext.isEmpty() && ext.size() <= 5) {
+                    const bool lossless = (ext == "FLAC" || ext == "WAV" || ext == "ALAC" || ext == "WV" || ext == "APE" || ext == "DSF");
+                    QFont fFont = option.font;
+                    fFont.setPointSizeF(fFont.pointSizeF() * 0.72);
+                    fFont.setBold(true);
+                    painter->setFont(fFont);
+                    const int fw = QFontMetrics(fFont).horizontalAdvance(ext) + 10;
+                    const QRect fRect(artRect.left() + 6, artRect.bottom() - 22, fw, 16);
+                    painter->setBrush(QColor(16, 17, 22, 210));
+                    painter->setPen(QPen(lossless ? QColor("#4ade80") : QColor("#9aa0b0"), 1));
+                    painter->drawRoundedRect(fRect, 4, 4);
+                    painter->setPen(lossless ? QColor("#4ade80") : QColor("#c4c8d4"));
+                    painter->drawText(fRect, Qt::AlignCenter, ext);
+                }
+            }
+        }
     }
 
     if (hovered) {
