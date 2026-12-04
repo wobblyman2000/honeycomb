@@ -24,6 +24,7 @@ bool writeEmbeddedCoverArt(const QString& path,
                            const QString& mimeType);
 bool writeTrackTagsToFile(const Track& t);
 QString readDiscSubtitleFromFile(const QString& path);
+QString pickCoverFromAlbumFolder(const QString& sampleTrackPath, QWidget* parent = nullptr);
 
 class TagEditorDialog : public QDialog {
     Q_OBJECT
@@ -39,6 +40,7 @@ public:
 
 private slots:
     void onChooseCover();
+    void onPickCoverFromFolder();
     void onPasteCover();
     void onSaveCoverAs();
     void onRemoveCover();

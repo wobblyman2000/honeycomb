@@ -9,6 +9,8 @@
 #include <QCompleter>
 #include <QCryptographicHash>
 #include <QDialogButtonBox>
+#include <QDir>
+#include <QDirIterator>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -20,7 +22,9 @@
 #include <QImage>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListWidget>
 #include <QMessageBox>
+#include <QSet>
 #include <QPixmap>
 #include <QPlainTextEdit>
 #include <QPushButton>
@@ -323,10 +327,14 @@ TagEditorDialog::TagEditorDialog(const QVector<Track>& tracks,
     m_artStatusLabel->setStyleSheet("color: #8c92a4; font-size: 11px;");
     m_artStatusLabel->setAlignment(Qt::AlignCenter);
 
-    auto* chooseArtBtn = new QPushButton("Change Cover...", topPane);
+    auto* pickFolderArtBtn = new QPushButton("Pick from Album Folder...", topPane);
+    pickFolderArtBtn->setToolTip("Scan the album folder, parent folder, and Art/Artwork/Scans subfolders for local cover images");
+    pickFolderArtBtn->setStyleSheet("QPushButton { background: #f5a623; color: #121318; font-weight: 700; } QPushButton:hover { background: #ffc04d; }");
+    auto* chooseArtBtn = new QPushButton("Browse File...", topPane);
     auto* pasteArtBtn = new QPushButton("Paste from Clipboard", topPane);
     auto* saveArtBtn = new QPushButton("Save Cover As...", topPane);
     auto* removeArtBtn = new QPushButton("Remove Cover", topPane);
+    connect(pickFolderArtBtn, &QPushButton::clicked, this, &TagEditorDialog::onPickCoverFromFolder);
     connect(chooseArtBtn, &QPushButton::clicked, this, &TagEditorDialog::onChooseCover);
     connect(pasteArtBtn, &QPushButton::clicked, this, &TagEditorDialog::onPasteCover);
     connect(saveArtBtn, &QPushButton::clicked, this, &TagEditorDialog::onSaveCoverAs);
@@ -334,6 +342,7 @@ TagEditorDialog::TagEditorDialog(const QVector<Track>& tracks,
 
     artCol->addWidget(m_artPreview);
     artCol->addWidget(m_artStatusLabel);
+    artCol->addWidget(pickFolderArtBtn);
     artCol->addWidget(chooseArtBtn);
     artCol->addWidget(pasteArtBtn);
     artCol->addWidget(saveArtBtn);
@@ -905,9 +914,207 @@ void TagEditorDialog::onRevertChanges() {
     loadLyricsForRow(qBound(0, m_lyricsTrackIdx, m_tracks.size() - 1));
 }
 
+namespace {
+
+QString resolveAlbumRootDir(const QString& sampleTrackPath) {
+    if (sampleTrackPath.isEmpty() || sampleTrackPath.startsWith("cue://") ||
+        sampleTrackPath.startsWith("http", Qt::CaseInsensitive)) {
+        return {};
+    }
+    QString realPath = sampleTrackPath;
+    const int cuePos = realPath.indexOf("#cue=");
+    if (cuePos > 0) realPath = realPath.left(cuePos);
+
+    QDir dir = QFileInfo(realPath).absoluteDir();
+    if (!dir.exists()) return {};
+
+    // If tracks live inside a disc subfolder (CD1, CD 1, Disc 1, Disk 1, etc.), start at the parent album folder
+    static const QRegularExpression discDirRe(
+        R"(^\s*(?:cd|disc|disk|vol\.?|volume|part)\s*\d+.*$)",
+        QRegularExpression::CaseInsensitiveOption);
+    if (discDirRe.match(dir.dirName()).hasMatch()) {
+        QDir parent = dir;
+        if (parent.cdUp()) return parent.absolutePath();
+    }
+    return dir.absolutePath();
+}
+
+int scoreCoverCandidate(const QString& absPath) {
+    const QString bn = QFileInfo(absPath).completeBaseName().toLower();
+    if (bn == "front" || bn == "cover" || bn == "folder" || bn == "album") return 100;
+    if (bn.contains("front")) return 90;
+    if (bn.contains("cover")) return 85;
+    if (bn.contains("folder")) return 80;
+    if (bn.contains("artwork") || bn.contains("booklet")) return 60;
+    if (bn.contains("back") || bn.contains("tray") || bn.contains("inlay") || bn.contains("cd") || bn.contains("disc")) return 20;
+    return 50;
+}
+
+} // namespace
+
+QString pickCoverFromAlbumFolder(const QString& sampleTrackPath, QWidget* parent) {
+    QString startDir = resolveAlbumRootDir(sampleTrackPath);
+    if (startDir.isEmpty()) {
+        startDir = QFileDialog::getExistingDirectory(parent, "Select Album / Artwork Folder");
+        if (startDir.isEmpty()) return {};
+    }
+
+    QDialog dlg(parent);
+    dlg.setWindowTitle("Pick Album Cover from Local Folder");
+    dlg.resize(820, 560);
+    auto* root = new QVBoxLayout(&dlg);
+    root->setSpacing(10);
+
+    auto* topRow = new QHBoxLayout();
+    auto* dirLabel = new QLabel(startDir, &dlg);
+    dirLabel->setStyleSheet("color: #9aa0b0; font-size: 11px;");
+    dirLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    auto* browseDirBtn = new QPushButton("Browse Another Folder...", &dlg);
+    auto* upDirBtn = new QPushButton("↑ Parent Folder", &dlg);
+    topRow->addWidget(dirLabel, 1);
+    topRow->addWidget(upDirBtn);
+    topRow->addWidget(browseDirBtn);
+    root->addLayout(topRow);
+
+    auto* list = new QListWidget(&dlg);
+    list->setViewMode(QListView::IconMode);
+    list->setIconSize(QSize(156, 156));
+    list->setGridSize(QSize(186, 212));
+    list->setResizeMode(QListView::Adjust);
+    list->setMovement(QListView::Static);
+    list->setWordWrap(true);
+    list->setSpacing(8);
+    list->setSelectionMode(QAbstractItemView::SingleSelection);
+    root->addWidget(list, 1);
+
+    auto* statusLbl = new QLabel("", &dlg);
+    statusLbl->setStyleSheet("color: #f5a623; font-size: 11px; font-weight: 600;");
+    root->addWidget(statusLbl);
+
+    auto* btns = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    btns->button(QDialogButtonBox::Ok)->setText("Use Selected Cover");
+    root->addWidget(btns);
+
+    QString currentDir = startDir;
+    QString chosenPath;
+
+    auto populateFromDir = [&](const QString& baseDirPath) {
+        currentDir = baseDirPath;
+        dirLabel->setText(currentDir);
+        list->clear();
+
+        const QDir baseDir(baseDirPath);
+        const QStringList imgFilters = {"*.jpg", "*.jpeg", "*.png", "*.webp", "*.bmp"};
+        QStringList found;
+        QSet<QString> seen;
+
+        auto collectDir = [&](const QDir& d) {
+            if (!d.exists()) return;
+            for (const QFileInfo& fi : d.entryInfoList(imgFilters, QDir::Files, QDir::Name)) {
+                const QString abs = fi.absoluteFilePath();
+                if (!seen.contains(abs)) {
+                    seen.insert(abs);
+                    found.append(abs);
+                }
+            }
+        };
+
+        // Scan base folder + up to 2 levels of subfolders (Art, Artwork, Scans, Covers, CD1, CD2, etc.)
+        collectDir(baseDir);
+        for (const QFileInfo& sub1 : baseDir.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name)) {
+            QDir d1(sub1.absoluteFilePath());
+            collectDir(d1);
+            for (const QFileInfo& sub2 : d1.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name)) {
+                collectDir(QDir(sub2.absoluteFilePath()));
+            }
+        }
+
+        std::sort(found.begin(), found.end(), [](const QString& a, const QString& b) {
+            const int sa = scoreCoverCandidate(a);
+            const int sb = scoreCoverCandidate(b);
+            if (sa != sb) return sa > sb;
+            return a.compare(b, Qt::CaseInsensitive) < 0;
+        });
+
+        for (const QString& imgPath : found) {
+            QImage img(imgPath);
+            if (img.isNull()) continue;
+            const QPixmap thumb = QPixmap::fromImage(img.scaled(156, 156, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+            const QString rel = baseDir.relativeFilePath(imgPath);
+            const qint64 kb = qMax<qint64>(1, QFileInfo(imgPath).size() / 1024);
+            const QString label = QString("%1\n%2×%3 px • %4 KB")
+                                      .arg(rel)
+                                      .arg(img.width())
+                                      .arg(img.height())
+                                      .arg(kb);
+            auto* item = new QListWidgetItem(QIcon(thumb), label);
+            item->setData(Qt::UserRole, imgPath);
+            item->setToolTip(imgPath);
+            list->addItem(item);
+        }
+
+        if (list->count() > 0) {
+            list->setCurrentRow(0);
+            statusLbl->setText(QString("Found %1 image(s) in album & artwork folders — double-click or click 'Use Selected Cover'.").arg(list->count()));
+        } else {
+            statusLbl->setText("No images found in this folder or its subfolders. Click '↑ Parent Folder' or 'Browse Another Folder...'.");
+        }
+    };
+
+    QObject::connect(upDirBtn, &QPushButton::clicked, &dlg, [&]() {
+        QDir d(currentDir);
+        if (d.cdUp()) populateFromDir(d.absolutePath());
+    });
+    QObject::connect(browseDirBtn, &QPushButton::clicked, &dlg, [&]() {
+        const QString picked = QFileDialog::getExistingDirectory(&dlg, "Select Artwork Folder", currentDir);
+        if (!picked.isEmpty()) populateFromDir(picked);
+    });
+    QObject::connect(list, &QListWidget::itemDoubleClicked, &dlg, [&](QListWidgetItem* item) {
+        if (!item) return;
+        chosenPath = item->data(Qt::UserRole).toString();
+        dlg.accept();
+    });
+    QObject::connect(btns, &QDialogButtonBox::accepted, &dlg, [&]() {
+        if (auto* item = list->currentItem()) {
+            chosenPath = item->data(Qt::UserRole).toString();
+            dlg.accept();
+        }
+    });
+    QObject::connect(btns, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+
+    populateFromDir(startDir);
+    return (dlg.exec() == QDialog::Accepted) ? chosenPath : QString();
+}
+
+void TagEditorDialog::onPickCoverFromFolder() {
+    const QString samplePath = m_tracks.isEmpty() ? QString() : m_tracks.first().path;
+    const QString file = pickCoverFromAlbumFolder(samplePath, this);
+    if (file.isEmpty()) return;
+
+    QFile f(file);
+    if (!f.open(QIODevice::ReadOnly)) {
+        QMessageBox::warning(this, "Cover Art", "Could not read the selected image file.");
+        return;
+    }
+    const QByteArray bytes = f.readAll();
+    QImage img;
+    if (!img.loadFromData(bytes)) {
+        QMessageBox::warning(this, "Cover Art", "The selected file is not a valid image.");
+        return;
+    }
+    m_newArtBytes = bytes;
+    const QString ext = QFileInfo(file).suffix().toLower();
+    m_newArtMime = (ext == "png") ? "image/png" : "image/jpeg";
+    m_artAction = ArtAction::Replace;
+    m_currentFullArt = QPixmap::fromImage(img);
+    m_artPreview->setPixmap(m_currentFullArt.scaled(160, 160, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+    m_artStatusLabel->setText(QString("%1×%2 px (pending)").arg(img.width()).arg(img.height()));
+}
+
 void TagEditorDialog::onChooseCover() {
+    const QString initDir = m_tracks.isEmpty() ? QString() : resolveAlbumRootDir(m_tracks.first().path);
     const QString file = QFileDialog::getOpenFileName(
-        this, "Select Cover Art", QString(), "Images (*.png *.jpg *.jpeg *.webp)");
+        this, "Select Cover Art", initDir, "Images (*.png *.jpg *.jpeg *.webp *.bmp)");
     if (file.isEmpty()) return;
 
     QFile f(file);

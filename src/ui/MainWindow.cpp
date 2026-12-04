@@ -2347,6 +2347,40 @@ void MainWindow::setupUi() {
         if (!m_viewingInbox && m_activeCollectionId.isEmpty()) return;
         openConverter(queryTracksForAlbum(activeColForGrid(), alb));
     });
+    connect(m_albumGrid, &AlbumGridView::pickLocalCoverArtRequested, this, [this, activeColForGrid](const Album& alb) {
+        if (!m_viewingInbox && m_activeCollectionId.isEmpty()) return;
+        QVector<Track> tracks = queryTracksForAlbum(activeColForGrid(), alb);
+        const QString samplePath = !tracks.isEmpty() ? tracks.first().path : alb.firstTrackPath;
+        const QString imgPath = pickCoverFromAlbumFolder(samplePath, this);
+        if (imgPath.isEmpty()) return;
+
+        QFile f(imgPath);
+        if (!f.open(QIODevice::ReadOnly)) return;
+        const QByteArray bytes = f.readAll();
+        QImage img;
+        if (!img.loadFromData(bytes)) return;
+
+        const QString ext = QFileInfo(imgPath).suffix().toLower();
+        const QString mime = (ext == "png") ? "image/png" : "image/jpeg";
+        const QString newHash = saveArtBytesToCache(bytes, m_artCacheDir);
+        if (newHash.isEmpty()) return;
+
+        int embeddedOk = 0;
+        for (Track& t : tracks) {
+            t.artHash = newHash;
+            if (writeEmbeddedCoverArt(t.path, false, bytes, mime)) {
+                ++embeddedOk;
+            }
+        }
+        if (!tracks.isEmpty()) {
+            m_db.updateTracksTags(tracks);
+        }
+        refreshCurrentView(false);
+        updateStatusSelection(QString("Updated album cover from %1 (%2/%3 files embedded)")
+                                  .arg(QFileInfo(imgPath).fileName())
+                                  .arg(embeddedOk)
+                                  .arg(tracks.size()));
+    });
     connect(m_albumGrid, &AlbumGridView::searchCoverArtRequested, this, &MainWindow::openCoverArtSearch);
     connect(m_albumGrid, &AlbumGridView::analyzeReplayGainAlbumRequested, this, [this, activeColForGrid](const Album& alb) {
         if (!m_viewingInbox && m_activeCollectionId.isEmpty()) return;

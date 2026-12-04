@@ -110,6 +110,7 @@ signals:
     void organizeAlbumsRequested(const QVector<honeycomb::Album>& albums);
     void convertAlbumRequested(const honeycomb::Album& album);
     void convertAlbumsRequested(const QVector<honeycomb::Album>& albums);
+    void pickLocalCoverArtRequested(const honeycomb::Album& album);
     void searchCoverArtRequested(const honeycomb::Album& album);
     void analyzeReplayGainAlbumRequested(const honeycomb::Album& album);
     void analyzeReplayGainAlbumsRequested(const QVector<honeycomb::Album>& albums);

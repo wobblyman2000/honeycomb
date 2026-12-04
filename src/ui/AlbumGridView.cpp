@@ -484,6 +484,7 @@ void AlbumGridView::contextMenuEvent(QContextMenuEvent* event) {
     QAction* autoTagFileAct = toolsMenu->addAction("Auto-Tag from Filename...");
     QAction* batchTagAct = toolsMenu->addAction(multi ? QString("Batch Tag Tools (%1 Albums)...").arg(sel.size()) : QStringLiteral("Batch Tag Tools (Find/Replace & Case)..."));
     QAction* customTagAct = toolsMenu->addAction(multi ? QString("Set Custom Tag (%1 Albums)...").arg(sel.size()) : QStringLiteral("Set Custom Tag..."));
+    QAction* pickLocalCoverAct = toolsMenu->addAction("Pick Cover from Album Folder...");
     QAction* coverArtAct = toolsMenu->addAction("Search Cover Art Online...");
     toolsMenu->addSeparator();
     QAction* organizeAct = toolsMenu->addAction(multi ? QString("Auto-Organize Files (%1 Albums)...").arg(sel.size()) : QStringLiteral("Auto-Organize Files (Rename / Move)..."));
@@ -569,6 +570,8 @@ void AlbumGridView::contextMenuEvent(QContextMenuEvent* event) {
     } else if (chosen == convertAct) {
         if (multi) emit convertAlbumsRequested(sel);
         else emit convertAlbumRequested(*a);
+    } else if (chosen == pickLocalCoverAct) {
+        emit pickLocalCoverArtRequested(*a);
     } else if (chosen == coverArtAct) {
         emit searchCoverArtRequested(*a);
     } else if (chosen == rgAct) {
