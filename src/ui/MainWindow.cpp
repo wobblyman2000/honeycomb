@@ -565,6 +565,7 @@ void MainWindow::setupUi() {
     tabBarRow->setSpacing(4);
     m_browseTabs = new QTabBar(centerPane);
     m_browseTabs->setTabsClosable(true);
+    m_browseTabs->setMovable(true);
     m_browseTabs->setExpanding(false);
     m_browseTabs->setElideMode(Qt::ElideRight);
     auto* newTabBtn = new QPushButton("+", centerPane);
@@ -579,6 +580,12 @@ void MainWindow::setupUi() {
     m_browseTabs->addTab("All Music");
     connect(newTabBtn, &QPushButton::clicked, this, [this]() { openNewBrowseTab(); });
     connect(m_browseTabs, &QTabBar::tabCloseRequested, this, &MainWindow::closeBrowseTab);
+    connect(m_browseTabs, &QTabBar::tabMoved, this, [this](int from, int to) {
+        if (from >= 0 && from < m_tabStates.size() && to >= 0 && to < m_tabStates.size() && from != to) {
+            const BrowseTabState moved = m_tabStates.takeAt(from);
+            m_tabStates.insert(to, moved);
+        }
+    });
     connect(m_browseTabs, &QTabBar::currentChanged, this, [this](int idx) {
         if (!m_switchingTab && idx >= 0 && idx < m_tabStates.size()) {
             restoreBrowseTab(idx);

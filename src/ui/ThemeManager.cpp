@@ -157,6 +157,21 @@ void ThemeManager::applyPreferences(QApplication* app, const UiPreferences& pref
             border-radius: 5px;
             padding: %11;
             color: %3;
+            font-size: %8pt;
+        }
+        QComboBox QAbstractItemView {
+            background: %1;
+            border: 1px solid %2;
+            color: %3;
+            selection-background-color: %5;
+            selection-color: %6;
+            font-size: %8pt;
+            outline: none;
+        }
+        QComboBox QAbstractItemView::item {
+            font-size: %8pt;
+            padding: 4px 8px;
+            min-height: 20px;
         }
         QPushButton {
             background: %4;
