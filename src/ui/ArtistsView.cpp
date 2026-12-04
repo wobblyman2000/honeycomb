@@ -5,10 +5,12 @@
 #include <QFileDialog>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QMap>
 #include <QMenu>
 #include <QPainter>
 #include <QRandomGenerator>
 #include <QSet>
+#include <QSettings>
 #include <QSplitter>
 #include <QVBoxLayout>
 #include <algorithm>
@@ -40,27 +42,66 @@ QString fmtMs(int64_t ms) {
     return QString("%1:%2").arg(total / 60).arg(total % 60, 2, 10, QChar('0'));
 }
 
+QString fmtTotalDuration(int64_t ms) {
+    const int64_t totalMins = ms / 60000;
+    const int64_t hrs = totalMins / 60;
+    const int64_t mins = totalMins % 60;
+    if (hrs > 0) return QString("%1h %2m").arg(hrs).arg(mins);
+    return QString("%1m").arg(qMax<int64_t>(1, mins));
+}
+
+QString effectiveAlbumType(const QString& rawType, bool isCompilation) {
+    const QString t = rawType.split(';', Qt::SkipEmptyParts).value(0).trimmed();
+    if (!t.isEmpty()) return t;
+    return isCompilation ? QStringLiteral("Compilation") : QStringLiteral("Studio");
+}
+
+int albumTypeRank(const QString& type) {
+    static const QStringList kOrder = {
+        "Studio", "EP", "Single", "Live", "Compilation", "Box Set", "Soundtrack", "Bootleg"
+    };
+    for (int i = 0; i < kOrder.size(); ++i) {
+        if (type.compare(kOrder[i], Qt::CaseInsensitive) == 0) return i;
+    }
+    return kOrder.size();
+}
+
 } // namespace
 
 ArtistsView::ArtistsView(ArtCache* artCache,
                          ArtistImageCache* artistImages,
                          QWidget* parent)
     : QWidget(parent), m_artCache(artCache), m_artistImages(artistImages) {
+    QSettings settings("Honeycomb", "Honeycomb");
+    m_coversMode = settings.value("artistsView/coversMode", true).toBool();
+    const int savedArtSize = qBound(120, settings.value("artistsView/artSize", 240).toInt(), 360);
+    const int savedAlbumSort = qBound(0, settings.value("artistsView/albumSort", 0).toInt(), 4);
+    const int savedArtistSort = qBound(0, settings.value("artistsView/artistSort", 0).toInt(), 2);
+
     auto* root = new QVBoxLayout(this);
     root->setContentsMargins(0, 0, 0, 0);
 
     auto* splitter = new QSplitter(Qt::Horizontal, this);
 
-    // Left: Artist portrait list
+    // Left: Artist portrait list + filter + sort
     auto* leftPane = new QWidget(splitter);
     auto* leftLay = new QVBoxLayout(leftPane);
     leftLay->setContentsMargins(0, 0, 4, 0);
     leftLay->setSpacing(6);
 
+    auto* filterRow = new QHBoxLayout();
+    filterRow->setSpacing(4);
     m_filterEdit = new QLineEdit(leftPane);
     m_filterEdit->setPlaceholderText("Filter artists...");
     m_filterEdit->setClearButtonEnabled(true);
-    leftLay->addWidget(m_filterEdit);
+    m_artistSortCombo = new QComboBox(leftPane);
+    m_artistSortCombo->addItems({"A–Z", "Most Albums", "Most Tracks"});
+    m_artistSortCombo->setCurrentIndex(savedArtistSort);
+    m_artistSortCombo->setToolTip("Sort artist list");
+    m_artistSortCombo->setFixedWidth(96);
+    filterRow->addWidget(m_filterEdit, 1);
+    filterRow->addWidget(m_artistSortCombo);
+    leftLay->addLayout(filterRow);
 
     m_artistList = new QListWidget(leftPane);
     m_artistList->setIconSize(QSize(48, 48));
@@ -69,7 +110,11 @@ ArtistsView::ArtistsView(ArtCache* artCache,
     m_artistList->setContextMenuPolicy(Qt::CustomContextMenu);
     leftLay->addWidget(m_artistList, 1);
 
-    // Right: Artist header + Discography tree
+    m_artistCountLabel = new QLabel("", leftPane);
+    m_artistCountLabel->setStyleSheet("color: #8c92a4; font-size: 11px; padding: 0 4px;");
+    leftLay->addWidget(m_artistCountLabel);
+
+    // Right: Artist hero banner + Controls bar + Discography stack (Large Covers Grid / Tracks Tree)
     auto* rightPane = new QWidget(splitter);
     auto* rightLay = new QVBoxLayout(rightPane);
     rightLay->setContentsMargins(6, 0, 0, 0);
@@ -77,29 +122,34 @@ ArtistsView::ArtistsView(ArtCache* artCache,
 
     auto* banner = new QWidget(rightPane);
     banner->setObjectName("artistBanner");
-    banner->setStyleSheet("#artistBanner { background: #181b25; border: 1px solid #262a3a; border-radius: 6px; }");
+    banner->setStyleSheet("#artistBanner { background: #181b25; border: 1px solid #262a3a; border-radius: 8px; }");
     auto* banLay = new QHBoxLayout(banner);
-    banLay->setContentsMargins(12, 10, 12, 10);
-    banLay->setSpacing(12);
+    banLay->setContentsMargins(14, 12, 14, 12);
+    banLay->setSpacing(14);
 
     m_bannerPic = new QLabel(banner);
-    m_bannerPic->setFixedSize(88, 88);
+    m_bannerPic->setFixedSize(104, 104);
     m_bannerPic->setAlignment(Qt::AlignCenter);
 
     auto* banTextLay = new QVBoxLayout();
     banTextLay->setSpacing(4);
     m_bannerLogo = new QLabel(banner);
     m_bannerLogo->setVisible(false);
-    m_bannerLogo->setMaximumHeight(54);
+    m_bannerLogo->setMaximumHeight(58);
     m_bannerLogo->setStyleSheet("background: transparent; border: none;");
     m_bannerTitle = new QLabel("Select an artist", banner);
-    m_bannerTitle->setStyleSheet("font-size: 18px; font-weight: 700; color: #eceff8; background: transparent; border: none;");
+    m_bannerTitle->setStyleSheet("font-size: 20px; font-weight: 700; color: #eceff8; background: transparent; border: none;");
     m_bannerMeta = new QLabel("", banner);
-    m_bannerMeta->setStyleSheet("font-size: 12px; color: #9096a8; background: transparent; border: none;");
+    m_bannerMeta->setStyleSheet("font-size: 12px; color: #a4abbe; background: transparent; border: none;");
+    m_bannerGenres = new QLabel("", banner);
+    m_bannerGenres->setStyleSheet("font-size: 11px; color: #f5a623; background: transparent; border: none;");
+    m_bannerGenres->setVisible(false);
+
     auto* banBtns = new QHBoxLayout();
     banBtns->setSpacing(6);
     m_playAllBtn = new QPushButton("▶ Play All", banner);
     m_shuffleBtn = new QPushButton("🔀 Shuffle", banner);
+    m_queueAllBtn = new QPushButton("+ Queue", banner);
     m_setPicBtn = new QPushButton("Change Picture...", banner);
     m_setLogoBtn = new QPushButton("Set Logo...", banner);
     m_setLogoBtn->setToolTip("Choose a transparent PNG band logo (also shown in Theater Mode)");
@@ -115,47 +165,83 @@ ArtistsView::ArtistsView(ArtCache* artCache,
     });
     banBtns->addWidget(m_playAllBtn);
     banBtns->addWidget(m_shuffleBtn);
+    banBtns->addWidget(m_queueAllBtn);
     banBtns->addWidget(m_setPicBtn);
     banBtns->addWidget(m_setLogoBtn);
     banBtns->addStretch(1);
+
     banTextLay->addWidget(m_bannerLogo);
     banTextLay->addWidget(m_bannerTitle);
     banTextLay->addWidget(m_bannerMeta);
+    banTextLay->addWidget(m_bannerGenres);
     banTextLay->addLayout(banBtns);
 
     banLay->addWidget(m_bannerPic);
     banLay->addLayout(banTextLay, 1);
     rightLay->addWidget(banner);
 
-    // Album-type filter pills
-    auto* pillRow = new QHBoxLayout();
-    pillRow->setSpacing(6);
-    const QStringList pillTypes = {"All", "Studio", "Live", "Compilation", "Box Set", "Soundtrack"};
-    for (const QString& label : pillTypes) {
-        auto* pill = new QPushButton(label, rightPane);
-        pill->setCheckable(true);
-        pill->setChecked(label == "All");
-        pill->setStyleSheet("QPushButton { padding: 3px 10px; font-size: 11px; border-radius: 10px; }");
-        connect(pill, &QPushButton::clicked, this, [this, label, pill]() {
-            m_typeFilter = (label == "All") ? QString() : label;
-            for (QPushButton* b : m_typePillButtons) {
-                if (b != pill) b->setChecked(false);
-            }
-            pill->setChecked(true);
-            if (!m_selectedKey.isEmpty()) selectArtist(m_selectedKey);
-        });
-        m_typePillButtons.append(pill);
-        pillRow->addWidget(pill);
-    }
-    pillRow->addStretch();
-    rightLay->addLayout(pillRow);
+    // Controls bar: Album-type filter pills (left) + View mode / Sort / Cover Size slider (right)
+    auto* controlsRow = new QHBoxLayout();
+    controlsRow->setContentsMargins(0, 0, 0, 0);
+    controlsRow->setSpacing(8);
 
-    m_discogTree = new QTreeWidget(rightPane);
+    m_pillContainer = new QWidget(rightPane);
+    m_pillLayout = new QHBoxLayout(m_pillContainer);
+    m_pillLayout->setContentsMargins(0, 0, 0, 0);
+    m_pillLayout->setSpacing(5);
+    controlsRow->addWidget(m_pillContainer, 1);
+
+    m_albumSortCombo = new QComboBox(rightPane);
+    m_albumSortCombo->addItems({
+        "Year ↑ (Oldest)",
+        "Year ↓ (Newest)",
+        "Title A–Z",
+        "Group by Type",
+        "Group by Decade"
+    });
+    m_albumSortCombo->setCurrentIndex(savedAlbumSort);
+    m_albumSortCombo->setToolTip("Sort or group this artist's discography");
+    controlsRow->addWidget(m_albumSortCombo);
+
+    m_zoomLabel = new QLabel("Cover:", rightPane);
+    m_zoomLabel->setStyleSheet("color: #8c92a4; font-size: 11px;");
+    m_coverSizeSlider = new QSlider(Qt::Horizontal, rightPane);
+    m_coverSizeSlider->setRange(120, 360);
+    m_coverSizeSlider->setValue(savedArtSize);
+    m_coverSizeSlider->setFixedWidth(100);
+    m_coverSizeSlider->setToolTip("Adjust album cover size (or Ctrl+Scroll over covers)");
+    controlsRow->addWidget(m_zoomLabel);
+    controlsRow->addWidget(m_coverSizeSlider);
+
+    m_coversModeBtn = new QPushButton("🖼 Covers", rightPane);
+    m_coversModeBtn->setCheckable(true);
+    m_coversModeBtn->setToolTip("Show large album covers with full Album View options");
+    m_tracksModeBtn = new QPushButton("☰ Tracks", rightPane);
+    m_tracksModeBtn->setCheckable(true);
+    m_tracksModeBtn->setToolTip("Show expanded albums & tracks list");
+    const QString modeBtnStyle =
+        "QPushButton { padding: 4px 10px; font-size: 11px; border-radius: 5px; }"
+        "QPushButton:checked { background: #f5a623; color: #12141c; font-weight: 700; }";
+    m_coversModeBtn->setStyleSheet(modeBtnStyle);
+    m_tracksModeBtn->setStyleSheet(modeBtnStyle);
+    controlsRow->addWidget(m_coversModeBtn);
+    controlsRow->addWidget(m_tracksModeBtn);
+
+    rightLay->addLayout(controlsRow);
+
+    // Content stack: Page 0 = AlbumGridView (large covers), Page 1 = Discography Tree
+    m_contentStack = new QStackedWidget(rightPane);
+
+    m_albumGrid = new AlbumGridView(m_artCache, m_contentStack);
+    m_albumGrid->setArtworkSize(savedArtSize);
+    m_contentStack->addWidget(m_albumGrid);
+
+    m_discogTree = new QTreeWidget(m_contentStack);
     m_discogTree->setColumnCount(5);
     m_discogTree->setHeaderLabels({"#", "Title / Album", "Year", "Duration", "Rating"});
     m_discogTree->setRootIsDecorated(true);
     m_discogTree->setAlternatingRowColors(true);
-    m_discogTree->setIconSize(QSize(40, 40));
+    m_discogTree->setIconSize(QSize(44, 44));
     m_discogTree->header()->setStretchLastSection(false);
     m_discogTree->header()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
     m_discogTree->header()->setSectionResizeMode(1, QHeaderView::Stretch);
@@ -163,14 +249,18 @@ ArtistsView::ArtistsView(ArtCache* artCache,
     m_discogTree->header()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
     m_discogTree->header()->setSectionResizeMode(4, QHeaderView::ResizeToContents);
     m_discogTree->setContextMenuPolicy(Qt::CustomContextMenu);
-    rightLay->addWidget(m_discogTree, 1);
+    m_contentStack->addWidget(m_discogTree);
+
+    rightLay->addWidget(m_contentStack, 1);
 
     splitter->addWidget(leftPane);
     splitter->addWidget(rightPane);
     splitter->setStretchFactor(0, 1);
     splitter->setStretchFactor(1, 3);
-    splitter->setSizes({270, 730});
+    splitter->setSizes({260, 780});
     root->addWidget(splitter);
+
+    setDisplayMode(m_coversMode);
 
     m_hydrateTimer = new QTimer(this);
     m_hydrateTimer->setInterval(16);
@@ -182,6 +272,10 @@ ArtistsView::ArtistsView(ArtCache* artCache,
     }
 
     connect(m_filterEdit, &QLineEdit::textChanged, this, &ArtistsView::rebuildArtistList);
+    connect(m_artistSortCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int idx) {
+        QSettings("Honeycomb", "Honeycomb").setValue("artistsView/artistSort", idx);
+        rebuildArtistList();
+    });
     connect(m_artistList, &QListWidget::currentItemChanged, this,
             [this](QListWidgetItem* cur, QListWidgetItem*) {
                 if (!cur) return;
@@ -189,6 +283,25 @@ ArtistsView::ArtistsView(ArtCache* artCache,
             });
     connect(m_artistList, &QWidget::customContextMenuRequested,
             this, &ArtistsView::showArtistContextMenu);
+
+    connect(m_coversModeBtn, &QPushButton::clicked, this, [this]() { setDisplayMode(true); });
+    connect(m_tracksModeBtn, &QPushButton::clicked, this, [this]() { setDisplayMode(false); });
+    connect(m_albumSortCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int idx) {
+        QSettings("Honeycomb", "Honeycomb").setValue("artistsView/albumSort", idx);
+        if (!m_selectedKey.isEmpty()) selectArtist(m_selectedKey);
+    });
+    connect(m_coverSizeSlider, &QSlider::valueChanged, this, [this](int px) {
+        if (m_albumGrid) m_albumGrid->setArtworkSize(px);
+        QSettings("Honeycomb", "Honeycomb").setValue("artistsView/artSize", px);
+    });
+    connect(m_albumGrid, &AlbumGridView::artworkSizeChanged, this, [this](int px) {
+        if (m_coverSizeSlider) {
+            m_coverSizeSlider->blockSignals(true);
+            m_coverSizeSlider->setValue(qBound(m_coverSizeSlider->minimum(), px, m_coverSizeSlider->maximum()));
+            m_coverSizeSlider->blockSignals(false);
+        }
+        QSettings("Honeycomb", "Honeycomb").setValue("artistsView/artSize", px);
+    });
 
     connect(m_playAllBtn, &QPushButton::clicked, this, [this]() {
         if (!m_currentArtistTracks.isEmpty()) {
@@ -200,6 +313,11 @@ ArtistsView::ArtistsView(ArtCache* artCache,
         QVector<Track> shuffled = m_currentArtistTracks;
         std::shuffle(shuffled.begin(), shuffled.end(), *QRandomGenerator::global());
         emit playTracksRequested(shuffled, 0);
+    });
+    connect(m_queueAllBtn, &QPushButton::clicked, this, [this]() {
+        if (!m_currentArtistTracks.isEmpty()) {
+            emit queueTracksRequested(m_currentArtistTracks, false);
+        }
     });
     connect(m_setPicBtn, &QPushButton::clicked, this, [this]() {
         if (!m_artistImages || m_selectedKey.isEmpty() || !m_groups.contains(m_selectedKey)) return;
@@ -255,6 +373,81 @@ ArtistsView::ArtistsView(ArtCache* artCache,
     });
 }
 
+void ArtistsView::setDisplayMode(bool coversMode) {
+    m_coversMode = coversMode;
+    QSettings("Honeycomb", "Honeycomb").setValue("artistsView/coversMode", coversMode);
+    if (m_coversModeBtn) m_coversModeBtn->setChecked(coversMode);
+    if (m_tracksModeBtn) m_tracksModeBtn->setChecked(!coversMode);
+    if (m_contentStack) m_contentStack->setCurrentIndex(coversMode ? 0 : 1);
+    if (m_zoomLabel) m_zoomLabel->setVisible(coversMode);
+    if (m_coverSizeSlider) m_coverSizeSlider->setVisible(coversMode);
+}
+
+void ArtistsView::rebuildTypePills(const QMap<QString, int>& typeCounts, int totalAlbums) {
+    for (QPushButton* b : m_typePillButtons) {
+        m_pillLayout->removeWidget(b);
+        b->deleteLater();
+    }
+    m_typePillButtons.clear();
+
+    // Remove trailing stretch item if present
+    while (QLayoutItem* it = m_pillLayout->takeAt(0)) {
+        delete it;
+    }
+
+    // If current filter isn't present for this artist, reset to All
+    if (!m_typeFilter.isEmpty()) {
+        bool exists = false;
+        for (auto it = typeCounts.cbegin(); it != typeCounts.cend(); ++it) {
+            if (it.key().compare(m_typeFilter, Qt::CaseInsensitive) == 0 && it.value() > 0) {
+                exists = true;
+                break;
+            }
+        }
+        if (!exists) m_typeFilter.clear();
+    }
+
+    const QString pillStyle =
+        "QPushButton { padding: 3px 10px; font-size: 11px; border-radius: 11px; "
+        "background: #1f2330; color: #c8cedf; border: 1px solid #2e3346; }"
+        "QPushButton:hover { border-color: #f5a623; color: #ffffff; }"
+        "QPushButton:checked { background: #f5a623; color: #12141c; border-color: #f5a623; font-weight: 700; }";
+
+    auto addPill = [&](const QString& filterVal, const QString& text) {
+        auto* pill = new QPushButton(text, m_pillContainer);
+        pill->setCheckable(true);
+        const bool active = filterVal.isEmpty()
+            ? m_typeFilter.isEmpty()
+            : (m_typeFilter.compare(filterVal, Qt::CaseInsensitive) == 0);
+        pill->setChecked(active);
+        pill->setStyleSheet(pillStyle);
+        connect(pill, &QPushButton::clicked, this, [this, filterVal]() {
+            m_typeFilter = filterVal;
+            if (!m_selectedKey.isEmpty()) selectArtist(m_selectedKey);
+        });
+        m_typePillButtons.append(pill);
+        m_pillLayout->addWidget(pill);
+    };
+
+    addPill(QString(), QString("All (%1)").arg(totalAlbums));
+
+    QStringList types = typeCounts.keys();
+    std::sort(types.begin(), types.end(), [](const QString& a, const QString& b) {
+        const int ra = albumTypeRank(a);
+        const int rb = albumTypeRank(b);
+        if (ra != rb) return ra < rb;
+        return a.compare(b, Qt::CaseInsensitive) < 0;
+    });
+
+    for (const QString& t : types) {
+        const int cnt = typeCounts.value(t);
+        if (cnt > 0) {
+            addPill(t, QString("%1 (%2)").arg(t).arg(cnt));
+        }
+    }
+    m_pillLayout->addStretch(1);
+}
+
 void ArtistsView::setTracks(const QVector<Track>& tracks) {
     m_allTracks = tracks;
     m_groups.clear();
@@ -284,9 +477,11 @@ void ArtistsView::setTracks(const QVector<Track>& tracks) {
                 g.artHash = t.artHash;
                 g.samplePath = t.path;
                 g.tracks.append(t);
+                g.totalDurationMs = t.durationMs;
                 m_groups.insert(key, g);
             } else {
                 it->tracks.append(t);
+                it->totalDurationMs += t.durationMs;
                 if (it->artHash.isEmpty() && !t.artHash.isEmpty()) it->artHash = t.artHash;
             }
             albumsPerArtist[key].insert(t.album.toLower());
@@ -296,14 +491,6 @@ void ArtistsView::setTracks(const QVector<Track>& tracks) {
         it->albumCount = albumsPerArtist.value(it.key()).size();
     }
 
-    m_sortedKeys = m_groups.keys();
-    const bool ignoreArt = Database::ignoreLeadingArticles();
-    std::sort(m_sortedKeys.begin(), m_sortedKeys.end(), [this, ignoreArt](const QString& ka, const QString& kb) {
-        const QString na = ignoreArt ? stripLeadingArticle(m_groups.value(ka).name) : m_groups.value(ka).name;
-        const QString nb = ignoreArt ? stripLeadingArticle(m_groups.value(kb).name) : m_groups.value(kb).name;
-        return na.compare(nb, Qt::CaseInsensitive) < 0;
-    });
-
     rebuildArtistList();
 }
 
@@ -311,6 +498,23 @@ void ArtistsView::rebuildArtistList() {
     if (m_hydrateTimer) m_hydrateTimer->stop();
     m_hydrateIndex = 0;
     m_autoFetchQueued = 0;
+
+    m_sortedKeys = m_groups.keys();
+    const bool ignoreArt = Database::ignoreLeadingArticles();
+    const int sortMode = m_artistSortCombo ? m_artistSortCombo->currentIndex() : 0;
+    std::sort(m_sortedKeys.begin(), m_sortedKeys.end(), [this, ignoreArt, sortMode](const QString& ka, const QString& kb) {
+        const auto& ga = m_groups.value(ka);
+        const auto& gb = m_groups.value(kb);
+        if (sortMode == 1 && ga.albumCount != gb.albumCount) {
+            return ga.albumCount > gb.albumCount;
+        }
+        if (sortMode == 2 && ga.tracks.size() != gb.tracks.size()) {
+            return ga.tracks.size() > gb.tracks.size();
+        }
+        const QString na = ignoreArt ? stripLeadingArticle(ga.name) : ga.name;
+        const QString nb = ignoreArt ? stripLeadingArticle(gb.name) : gb.name;
+        return na.compare(nb, Qt::CaseInsensitive) < 0;
+    });
 
     const QString flt = m_filterEdit ? m_filterEdit->text().trimmed() : QString();
     m_artistList->setUpdatesEnabled(false);
@@ -340,16 +544,24 @@ void ArtistsView::rebuildArtistList() {
     m_artistList->blockSignals(false);
     m_artistList->setUpdatesEnabled(true);
 
+    if (m_artistCountLabel) {
+        m_artistCountLabel->setText(QString("%1 artist%2").arg(row).arg(row == 1 ? "" : "s"));
+    }
+
     if (restoreRow >= 0) {
         m_artistList->setCurrentRow(restoreRow);
+        selectArtist(m_selectedKey);
     } else if (m_artistList->count() > 0) {
         m_artistList->setCurrentRow(0);
     } else {
         m_selectedKey.clear();
         m_currentArtistTracks.clear();
         m_discogTree->clear();
+        if (m_albumGrid) m_albumGrid->setAlbums({});
+        rebuildTypePills({}, 0);
         m_bannerTitle->setText("No artists match");
         m_bannerMeta->setText("");
+        m_bannerGenres->setVisible(false);
         m_bannerPic->clear();
     }
 
@@ -402,12 +614,15 @@ void ArtistsView::selectArtist(const QString& artistKey) {
     m_discogTree->clear();
     m_currentArtistTracks.clear();
 
-    if (!m_groups.contains(artistKey)) return;
+    if (!m_groups.contains(artistKey)) {
+        if (m_albumGrid) m_albumGrid->setAlbums({});
+        return;
+    }
     const auto& g = m_groups.value(artistKey);
 
     const QPixmap logo = TheaterWindow::findArtistLogo(g.name, g.samplePath);
     if (!logo.isNull()) {
-        m_bannerLogo->setPixmap(logo.scaled(280, 50, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+        m_bannerLogo->setPixmap(logo.scaled(320, 56, Qt::KeepAspectRatio, Qt::SmoothTransformation));
         m_bannerLogo->setVisible(true);
         m_bannerTitle->setVisible(false);
     } else {
@@ -418,74 +633,149 @@ void ArtistsView::selectArtist(const QString& artistKey) {
     m_bannerTitle->setText(g.name);
 
     int minYr = 9999, maxYr = 0;
+    QHash<QString, int> genreCounts;
     for (const Track& t : g.tracks) {
         if (t.year >= 1900 && t.year <= 2099) {
             minYr = qMin(minYr, t.year);
             maxYr = qMax(maxYr, t.year);
         }
+        if (!t.genre.trimmed().isEmpty()) {
+            for (const QString& gp : t.genre.split(';', Qt::SkipEmptyParts)) {
+                const QString clean = gp.trimmed();
+                if (!clean.isEmpty()) genreCounts[clean] += 1;
+            }
+        }
     }
     const QString yearSpan = (maxYr > 0)
         ? (minYr == maxYr ? QString("%1  •  ").arg(minYr) : QString("%1–%2  •  ").arg(minYr).arg(maxYr))
         : QString();
-    m_bannerMeta->setText(QString("%1%2 album%3  •  %4 track%5")
+    m_bannerMeta->setText(QString("%1%2 album%3  •  %4 track%5  •  %6")
                               .arg(yearSpan)
                               .arg(g.albumCount)
                               .arg(g.albumCount == 1 ? "" : "s")
                               .arg(g.tracks.size())
-                              .arg(g.tracks.size() == 1 ? "" : "s"));
+                              .arg(g.tracks.size() == 1 ? "" : "s")
+                              .arg(fmtTotalDuration(g.totalDurationMs)));
+
+    if (!genreCounts.isEmpty()) {
+        QList<QPair<int, QString>> topG;
+        for (auto it = genreCounts.cbegin(); it != genreCounts.cend(); ++it) {
+            topG.append({it.value(), it.key()});
+        }
+        std::sort(topG.begin(), topG.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+        QStringList gNames;
+        for (int i = 0; i < qMin(4, topG.size()); ++i) gNames.append(topG[i].second);
+        m_bannerGenres->setText(gNames.join("  •  "));
+        m_bannerGenres->setVisible(true);
+    } else {
+        m_bannerGenres->setVisible(false);
+    }
 
     QPixmap pic;
     if (m_artistImages) {
         QPixmap ap = m_artistImages->getArtistImage(g.name, g.samplePath);
         if (!ap.isNull()) {
-            pic = ArtistImageCache::makeCircularPixmap(ap, 88);
+            pic = ArtistImageCache::makeCircularPixmap(ap, 104);
         } else {
             m_artistImages->requestArtistImage(g.name, g.samplePath);
         }
     }
     if (pic.isNull() && m_artCache && !g.artHash.isEmpty()) {
-        QPixmap art = m_artCache->getFullArtwork(g.artHash, 88);
-        if (!art.isNull()) pic = ArtistImageCache::makeCircularPixmap(art, 88);
+        QPixmap art = m_artCache->getFullArtwork(g.artHash, 104);
+        if (!art.isNull()) pic = ArtistImageCache::makeCircularPixmap(art, 104);
     }
-    if (pic.isNull()) pic = makeArtistBadge(g.name, 88);
+    if (pic.isNull()) pic = makeArtistBadge(g.name, 104);
     m_bannerPic->setPixmap(pic);
 
-    // Group tracks by album sorted by year then album title
+    // Group tracks into rich Album buckets
     struct AlbumBucket {
-        QString album;
-        int year = 0;
-        QString artHash;
-        QString albumType;
+        Album info;
+        QString effType;
         QVector<Track> tracks;
     };
     QHash<QString, AlbumBucket> byAlbum;
     for (const Track& t : g.tracks) {
         const QString ak = t.album.toLower();
         auto& b = byAlbum[ak];
-        if (b.album.isEmpty()) {
-            b.album = t.album.isEmpty() ? "Unknown Album" : t.album;
-            b.year = t.year;
-            b.artHash = t.artHash;
-            b.albumType = t.albumType;
-        } else if (b.albumType.isEmpty() && !t.albumType.isEmpty()) {
-            b.albumType = t.albumType;
+        if (b.tracks.isEmpty()) {
+            b.info.album = t.album.isEmpty() ? "Unknown Album" : t.album;
+            b.info.albumArtist = !t.albumArtist.trimmed().isEmpty() ? t.albumArtist.trimmed() : g.name;
+            b.info.year = t.year;
+            b.info.genre = t.genre;
+            b.info.isCompilation = t.isCompilation;
+            b.info.albumType = t.albumType;
+            b.info.artHash = t.artHash;
+            b.info.firstTrackPath = t.path;
+            b.info.discCount = qMax(1, t.discNumber);
+        } else {
+            if (b.info.artHash.isEmpty() && !t.artHash.isEmpty()) b.info.artHash = t.artHash;
+            if (b.info.albumType.isEmpty() && !t.albumType.isEmpty()) b.info.albumType = t.albumType;
+            if (b.info.year == 0 && t.year > 0) b.info.year = t.year;
+            if (t.isCompilation) b.info.isCompilation = true;
+            if (t.discNumber > b.info.discCount) b.info.discCount = t.discNumber;
         }
+        b.info.trackCount += 1;
+        b.info.totalDurationMs += t.durationMs;
         b.tracks.append(t);
     }
 
+    // Count album types for dynamic filter pills
+    QMap<QString, int> typeCounts;
+    for (auto it = byAlbum.begin(); it != byAlbum.end(); ++it) {
+        it->effType = effectiveAlbumType(it->info.albumType, it->info.isCompilation);
+        typeCounts[it->effType] += 1;
+    }
+    rebuildTypePills(typeCounts, byAlbum.size());
+
+    // Filter by selected album-type pill
     QVector<AlbumBucket> albums;
+    albums.reserve(byAlbum.size());
     for (const auto& b : byAlbum) {
         if (!m_typeFilter.isEmpty()) {
-            const QString effType = b.albumType.trimmed().isEmpty() ? QStringLiteral("Studio") : b.albumType;
-            if (!effType.contains(m_typeFilter, Qt::CaseInsensitive)) continue;
+            if (b.effType.compare(m_typeFilter, Qt::CaseInsensitive) != 0) continue;
         }
         albums.append(b);
     }
-    std::sort(albums.begin(), albums.end(), [](const AlbumBucket& a, const AlbumBucket& b) {
-        if (a.year != b.year) return a.year < b.year;
-        return a.album.compare(b.album, Qt::CaseInsensitive) < 0;
+
+    // Sort albums according to user's sort selection
+    const int sortMode = m_albumSortCombo ? m_albumSortCombo->currentIndex() : 0;
+    std::sort(albums.begin(), albums.end(), [sortMode](const AlbumBucket& a, const AlbumBucket& b) {
+        if (sortMode == 1) { // Year desc
+            if (a.info.year != b.info.year) return a.info.year > b.info.year;
+            return a.info.album.compare(b.info.album, Qt::CaseInsensitive) < 0;
+        }
+        if (sortMode == 2) { // Title A-Z
+            return stripLeadingArticle(a.info.album).compare(stripLeadingArticle(b.info.album), Qt::CaseInsensitive) < 0;
+        }
+        if (sortMode == 3) { // Group by Type
+            const int ra = albumTypeRank(a.effType);
+            const int rb = albumTypeRank(b.effType);
+            if (ra != rb) return ra < rb;
+            const int tc = a.effType.compare(b.effType, Qt::CaseInsensitive);
+            if (tc != 0) return tc < 0;
+            if (a.info.year != b.info.year) return a.info.year < b.info.year;
+            return a.info.album.compare(b.info.album, Qt::CaseInsensitive) < 0;
+        }
+        // 0: Year asc, 4: Group by Decade (Year asc)
+        if (a.info.year != b.info.year) return a.info.year < b.info.year;
+        return a.info.album.compare(b.info.album, Qt::CaseInsensitive) < 0;
     });
 
+    // Populate Large Album Covers Grid
+    QVector<Album> gridAlbums;
+    gridAlbums.reserve(albums.size());
+    for (const auto& b : albums) {
+        gridAlbums.append(b.info);
+    }
+    if (m_albumGrid) {
+        const bool showHeaders = (sortMode == 3 || sortMode == 4);
+        const QString groupMode = (sortMode == 3) ? QStringLiteral("type")
+                                : (sortMode == 4) ? QStringLiteral("decade")
+                                                  : QString();
+        m_albumGrid->setAlbums(gridAlbums, showHeaders, groupMode);
+    }
+
+    // Populate Tracks Tree & flat playable track list
     for (auto& alb : albums) {
         std::sort(alb.tracks.begin(), alb.tracks.end(), [](const Track& a, const Track& b) {
             if (a.discNumber != b.discNumber) return a.discNumber < b.discNumber;
@@ -495,13 +785,17 @@ void ArtistsView::selectArtist(const QString& artistKey) {
 
         auto* albItem = new QTreeWidgetItem(m_discogTree);
         albItem->setData(0, Qt::UserRole, -1);
-        albItem->setText(1, QString("%1  (%2 tracks)").arg(alb.album).arg(alb.tracks.size()));
-        albItem->setText(2, alb.year > 0 ? QString::number(alb.year) : "");
+        const QString typeTag = alb.effType.isEmpty() ? QString() : QString("  [%1]").arg(alb.effType);
+        albItem->setText(1, QString("%1%2  (%3 tracks)")
+                                .arg(alb.info.album, typeTag)
+                                .arg(alb.tracks.size()));
+        albItem->setText(2, alb.info.year > 0 ? QString::number(alb.info.year) : "");
+        albItem->setText(3, fmtTotalDuration(alb.info.totalDurationMs));
         QFont bf = albItem->font(1);
         bf.setBold(true);
         albItem->setFont(1, bf);
-        if (m_artCache && !alb.artHash.isEmpty()) {
-            QPixmap cov = m_artCache->getFullArtwork(alb.artHash, 40);
+        if (m_artCache && !alb.info.artHash.isEmpty()) {
+            QPixmap cov = m_artCache->getFullArtwork(alb.info.artHash, 44);
             if (!cov.isNull()) albItem->setIcon(1, QIcon(cov));
         }
 
@@ -544,7 +838,7 @@ void ArtistsView::onArtistImageReady(const QString& artistName, const QPixmap& p
 
     if (!m_selectedKey.isEmpty() &&
         ArtistImageCache::primaryArtistName(m_selectedKey).toLower() == target) {
-        m_bannerPic->setPixmap(ArtistImageCache::makeCircularPixmap(px, 88));
+        m_bannerPic->setPixmap(ArtistImageCache::makeCircularPixmap(px, 104));
     }
 }
 
@@ -563,6 +857,9 @@ void ArtistsView::showArtistContextMenu(const QPoint& pos) {
         QVector<Track> s = g.tracks;
         std::shuffle(s.begin(), s.end(), *QRandomGenerator::global());
         emit playTracksRequested(s, 0);
+    });
+    connect(menu.addAction("+ Queue All Tracks"), &QAction::triggered, this, [this, g]() {
+        emit queueTracksRequested(g.tracks, false);
     });
     menu.addSeparator();
     if (m_artistImages) {

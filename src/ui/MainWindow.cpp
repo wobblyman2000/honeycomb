@@ -2232,16 +2232,17 @@ void MainWindow::setupUi() {
         }
         return Collection{};
     };
-    connect(m_albumGrid, &AlbumGridView::albumClicked, this, &MainWindow::openAlbumDrawer);
-    connect(m_albumGrid, &AlbumGridView::albumActivated, this, [this, activeColForGrid](const Album& alb) {
+    auto wireAlbumGrid = [&](AlbumGridView* grid) {
+    connect(grid, &AlbumGridView::albumClicked, this, &MainWindow::openAlbumDrawer);
+    connect(grid, &AlbumGridView::albumActivated, this, [this, activeColForGrid](const Album& alb) {
         if (!m_viewingInbox && m_activeCollectionId.isEmpty()) return;
         playQueue(queryTracksForAlbum(activeColForGrid(), alb), 0);
     });
-    connect(m_albumGrid, &AlbumGridView::albumPlayNextRequested, this, [this, activeColForGrid](const Album& alb) {
+    connect(grid, &AlbumGridView::albumPlayNextRequested, this, [this, activeColForGrid](const Album& alb) {
         if (!m_viewingInbox && m_activeCollectionId.isEmpty()) return;
         playNextTracks(queryTracksForAlbum(activeColForGrid(), alb));
     });
-    connect(m_albumGrid, &AlbumGridView::albumQueueRequested, this, [this, activeColForGrid](const Album& alb) {
+    connect(grid, &AlbumGridView::albumQueueRequested, this, [this, activeColForGrid](const Album& alb) {
         if (!m_viewingInbox && m_activeCollectionId.isEmpty()) return;
         const auto tracks = queryTracksForAlbum(activeColForGrid(), alb);
         for (const auto& t : tracks) enqueueTrack(t);
@@ -2255,24 +2256,24 @@ void MainWindow::setupUi() {
         }
         return all;
     };
-    connect(m_albumGrid, &AlbumGridView::albumsActivated, this, [this, collectTracksForAlbums](const QVector<Album>& albums) {
+    connect(grid, &AlbumGridView::albumsActivated, this, [this, collectTracksForAlbums](const QVector<Album>& albums) {
         const auto all = collectTracksForAlbums(albums);
         if (!all.isEmpty()) playQueue(all, 0);
     });
-    connect(m_albumGrid, &AlbumGridView::albumsPlayNextRequested, this, [this, collectTracksForAlbums](const QVector<Album>& albums) {
+    connect(grid, &AlbumGridView::albumsPlayNextRequested, this, [this, collectTracksForAlbums](const QVector<Album>& albums) {
         const auto all = collectTracksForAlbums(albums);
         if (!all.isEmpty()) playNextTracks(all);
     });
-    connect(m_albumGrid, &AlbumGridView::albumsQueueRequested, this, [this, collectTracksForAlbums](const QVector<Album>& albums) {
+    connect(grid, &AlbumGridView::albumsQueueRequested, this, [this, collectTracksForAlbums](const QVector<Album>& albums) {
         const auto all = collectTracksForAlbums(albums);
         for (const auto& t : all) enqueueTrack(t);
     });
-    connect(m_albumGrid, &AlbumGridView::editAlbumsTagsRequested, this, [this, collectTracksForAlbums](const QVector<Album>& albums) {
+    connect(grid, &AlbumGridView::editAlbumsTagsRequested, this, [this, collectTracksForAlbums](const QVector<Album>& albums) {
         const auto all = collectTracksForAlbums(albums);
         if (!all.isEmpty()) openTagEditor(all);
     });
-    connect(m_albumGrid, &AlbumGridView::combineAlbumsRequested, this, &MainWindow::combineAlbumsAsMultiDisc);
-    connect(m_albumGrid, &AlbumGridView::promoteAlbumsFromInboxRequested, this, [this, collectTracksForAlbums](const QVector<Album>& albums) {
+    connect(grid, &AlbumGridView::combineAlbumsRequested, this, &MainWindow::combineAlbumsAsMultiDisc);
+    connect(grid, &AlbumGridView::promoteAlbumsFromInboxRequested, this, [this, collectTracksForAlbums](const QVector<Album>& albums) {
         const auto all = collectTracksForAlbums(albums);
         QStringList paths;
         paths.reserve(all.size());
@@ -2285,28 +2286,28 @@ void MainWindow::setupUi() {
                                       .arg(albums.size()).arg(paths.size()));
         }
     });
-    connect(m_albumGrid, &AlbumGridView::startRadioFromAlbumRequested, this, &MainWindow::startSmartRadioFromAlbum);
-    connect(m_albumGrid, &AlbumGridView::batchTagToolsAlbumsRequested, this, [this, collectTracksForAlbums](const QVector<Album>& albums) {
+    connect(grid, &AlbumGridView::startRadioFromAlbumRequested, this, &MainWindow::startSmartRadioFromAlbum);
+    connect(grid, &AlbumGridView::batchTagToolsAlbumsRequested, this, [this, collectTracksForAlbums](const QVector<Album>& albums) {
         const auto all = collectTracksForAlbums(albums);
         if (!all.isEmpty()) openBatchTagTools(all);
     });
-    connect(m_albumGrid, &AlbumGridView::setCustomTagAlbumsRequested, this, [this, collectTracksForAlbums](const QVector<Album>& albums) {
+    connect(grid, &AlbumGridView::setCustomTagAlbumsRequested, this, [this, collectTracksForAlbums](const QVector<Album>& albums) {
         const auto all = collectTracksForAlbums(albums);
         if (!all.isEmpty()) assignCustomTagToTracks(all);
     });
-    connect(m_albumGrid, &AlbumGridView::organizeAlbumsRequested, this, [this, collectTracksForAlbums](const QVector<Album>& albums) {
+    connect(grid, &AlbumGridView::organizeAlbumsRequested, this, [this, collectTracksForAlbums](const QVector<Album>& albums) {
         const auto all = collectTracksForAlbums(albums);
         if (!all.isEmpty()) openAutoOrganize(all);
     });
-    connect(m_albumGrid, &AlbumGridView::convertAlbumsRequested, this, [this, collectTracksForAlbums](const QVector<Album>& albums) {
+    connect(grid, &AlbumGridView::convertAlbumsRequested, this, [this, collectTracksForAlbums](const QVector<Album>& albums) {
         const auto all = collectTracksForAlbums(albums);
         if (!all.isEmpty()) openConverter(all);
     });
-    connect(m_albumGrid, &AlbumGridView::analyzeReplayGainAlbumsRequested, this, [this, collectTracksForAlbums](const QVector<Album>& albums) {
+    connect(grid, &AlbumGridView::analyzeReplayGainAlbumsRequested, this, [this, collectTracksForAlbums](const QVector<Album>& albums) {
         const auto all = collectTracksForAlbums(albums);
         if (!all.isEmpty()) openReplayGainScanner(all);
     });
-    connect(m_albumGrid, &AlbumGridView::albumsAddToPlaylistRequested, this, [this, collectTracksForAlbums](const QVector<Album>& albums, const QString& plId) {
+    connect(grid, &AlbumGridView::albumsAddToPlaylistRequested, this, [this, collectTracksForAlbums](const QVector<Album>& albums, const QString& plId) {
         const auto all = collectTracksForAlbums(albums);
         QStringList paths;
         paths.reserve(all.size());
@@ -2316,15 +2317,15 @@ void MainWindow::setupUi() {
             loadCollectionsSidebar();
         }
     });
-    connect(m_albumGrid, &AlbumGridView::albumsAddToNewPlaylistRequested, this, [this, collectTracksForAlbums](const QVector<Album>& albums) {
+    connect(grid, &AlbumGridView::albumsAddToNewPlaylistRequested, this, [this, collectTracksForAlbums](const QVector<Album>& albums) {
         const auto all = collectTracksForAlbums(albums);
         QStringList paths;
         paths.reserve(all.size());
         for (const auto& t : all) paths.append(t.path);
         if (!paths.isEmpty()) onNewPlaylist(paths);
     });
-    connect(m_albumGrid, &AlbumGridView::findArtistRequested, this, &MainWindow::findArtist);
-    connect(m_albumGrid, &AlbumGridView::albumTypeChangeRequested, this, [this, activeColForGrid](const Album& alb, const QString& albumType) {
+    connect(grid, &AlbumGridView::findArtistRequested, this, &MainWindow::findArtist);
+    connect(grid, &AlbumGridView::albumTypeChangeRequested, this, [this, activeColForGrid](const Album& alb, const QString& albumType) {
         if (!alb.folderPath.isEmpty()) {
             if (!m_viewingInbox && m_activeCollectionId.isEmpty()) return;
             QVector<Track> tracks = queryTracksForAlbum(activeColForGrid(), alb);
@@ -2335,35 +2336,35 @@ void MainWindow::setupUi() {
             refreshCurrentView(true);
         }
     });
-    connect(m_albumGrid, &AlbumGridView::editAlbumTagsRequested, this, [this, activeColForGrid](const Album& alb) {
+    connect(grid, &AlbumGridView::editAlbumTagsRequested, this, [this, activeColForGrid](const Album& alb) {
         if (!m_viewingInbox && m_activeCollectionId.isEmpty()) return;
         openTagEditor(queryTracksForAlbum(activeColForGrid(), alb));
     });
-    connect(m_albumGrid, &AlbumGridView::autoTagAlbumRequested, this, [this, activeColForGrid](const Album& alb) {
+    connect(grid, &AlbumGridView::autoTagAlbumRequested, this, [this, activeColForGrid](const Album& alb) {
         if (!m_viewingInbox && m_activeCollectionId.isEmpty()) return;
         openAutoTagger(queryTracksForAlbum(activeColForGrid(), alb));
     });
-    connect(m_albumGrid, &AlbumGridView::autoTagFromFilenameAlbumRequested, this, [this, activeColForGrid](const Album& alb) {
+    connect(grid, &AlbumGridView::autoTagFromFilenameAlbumRequested, this, [this, activeColForGrid](const Album& alb) {
         if (!m_viewingInbox && m_activeCollectionId.isEmpty()) return;
         openAutoTagFromFilename(queryTracksForAlbum(activeColForGrid(), alb));
     });
-    connect(m_albumGrid, &AlbumGridView::batchTagToolsAlbumRequested, this, [this, activeColForGrid](const Album& alb) {
+    connect(grid, &AlbumGridView::batchTagToolsAlbumRequested, this, [this, activeColForGrid](const Album& alb) {
         if (!m_viewingInbox && m_activeCollectionId.isEmpty()) return;
         openBatchTagTools(queryTracksForAlbum(activeColForGrid(), alb));
     });
-    connect(m_albumGrid, &AlbumGridView::setCustomTagAlbumRequested, this, [this, activeColForGrid](const Album& alb) {
+    connect(grid, &AlbumGridView::setCustomTagAlbumRequested, this, [this, activeColForGrid](const Album& alb) {
         if (!m_viewingInbox && m_activeCollectionId.isEmpty()) return;
         assignCustomTagToTracks(queryTracksForAlbum(activeColForGrid(), alb));
     });
-    connect(m_albumGrid, &AlbumGridView::organizeAlbumRequested, this, [this, activeColForGrid](const Album& alb) {
+    connect(grid, &AlbumGridView::organizeAlbumRequested, this, [this, activeColForGrid](const Album& alb) {
         if (!m_viewingInbox && m_activeCollectionId.isEmpty()) return;
         openAutoOrganize(queryTracksForAlbum(activeColForGrid(), alb));
     });
-    connect(m_albumGrid, &AlbumGridView::convertAlbumRequested, this, [this, activeColForGrid](const Album& alb) {
+    connect(grid, &AlbumGridView::convertAlbumRequested, this, [this, activeColForGrid](const Album& alb) {
         if (!m_viewingInbox && m_activeCollectionId.isEmpty()) return;
         openConverter(queryTracksForAlbum(activeColForGrid(), alb));
     });
-    connect(m_albumGrid, &AlbumGridView::pickLocalCoverArtRequested, this, [this, activeColForGrid](const Album& alb) {
+    connect(grid, &AlbumGridView::pickLocalCoverArtRequested, this, [this, activeColForGrid](const Album& alb) {
         if (!m_viewingInbox && m_activeCollectionId.isEmpty()) return;
         QVector<Track> tracks = queryTracksForAlbum(activeColForGrid(), alb);
         const QString samplePath = !tracks.isEmpty() ? tracks.first().path : alb.firstTrackPath;
@@ -2397,12 +2398,12 @@ void MainWindow::setupUi() {
                                   .arg(embeddedOk)
                                   .arg(tracks.size()));
     });
-    connect(m_albumGrid, &AlbumGridView::searchCoverArtRequested, this, &MainWindow::openCoverArtSearch);
-    connect(m_albumGrid, &AlbumGridView::analyzeReplayGainAlbumRequested, this, [this, activeColForGrid](const Album& alb) {
+    connect(grid, &AlbumGridView::searchCoverArtRequested, this, &MainWindow::openCoverArtSearch);
+    connect(grid, &AlbumGridView::analyzeReplayGainAlbumRequested, this, [this, activeColForGrid](const Album& alb) {
         if (!m_viewingInbox && m_activeCollectionId.isEmpty()) return;
         openReplayGainScanner(queryTracksForAlbum(activeColForGrid(), alb));
     });
-    connect(m_albumGrid, &AlbumGridView::analyzeDynamicRangeAlbumRequested, this, [this, activeColForGrid](const Album& alb) {
+    connect(grid, &AlbumGridView::analyzeDynamicRangeAlbumRequested, this, [this, activeColForGrid](const Album& alb) {
         if (!m_viewingInbox && m_activeCollectionId.isEmpty()) return;
         const auto tracks = queryTracksForAlbum(activeColForGrid(), alb);
         if (!tracks.isEmpty()) {
@@ -2410,11 +2411,11 @@ void MainWindow::setupUi() {
             dlg.exec();
         }
     });
-    connect(m_albumGrid, &AlbumGridView::copyAlbumsToFolderRequested, this, [this, collectTracksForAlbums](const QVector<Album>& albums) {
+    connect(grid, &AlbumGridView::copyAlbumsToFolderRequested, this, [this, collectTracksForAlbums](const QVector<Album>& albums) {
         const auto all = collectTracksForAlbums(albums);
         if (!all.isEmpty()) copyTracksToFolder(all);
     });
-    connect(m_albumGrid, &AlbumGridView::albumAddToPlaylistRequested, this, [this, activeColForGrid](const Album& alb, const QString& plId) {
+    connect(grid, &AlbumGridView::albumAddToPlaylistRequested, this, [this, activeColForGrid](const Album& alb, const QString& plId) {
         if (!m_viewingInbox && m_activeCollectionId.isEmpty()) return;
         const auto tracks = queryTracksForAlbum(activeColForGrid(), alb);
         QStringList paths;
@@ -2422,13 +2423,18 @@ void MainWindow::setupUi() {
         m_db.addTracksToPlaylist(plId, paths);
         loadCollectionsSidebar();
     });
-    connect(m_albumGrid, &AlbumGridView::albumAddToNewPlaylistRequested, this, [this, activeColForGrid](const Album& alb) {
+    connect(grid, &AlbumGridView::albumAddToNewPlaylistRequested, this, [this, activeColForGrid](const Album& alb) {
         if (!m_viewingInbox && m_activeCollectionId.isEmpty()) return;
         const auto tracks = queryTracksForAlbum(activeColForGrid(), alb);
         QStringList paths;
         for (const Track& t : tracks) paths.append(t.path);
         onNewPlaylist(paths);
     });
+    };
+    wireAlbumGrid(m_albumGrid);
+    if (m_artistsView && m_artistsView->albumGrid()) {
+        wireAlbumGrid(m_artistsView->albumGrid());
+    }
 
     // Drawer controls
     connect(dCloseBtn, &QPushButton::clicked, this, &MainWindow::closeAlbumDrawer);
@@ -2697,6 +2703,7 @@ void MainWindow::loadCollectionsSidebar() {
         plPairs.append({pl.id, pl.name});
     }
     if (m_albumGrid) m_albumGrid->setAvailablePlaylists(plPairs);
+    if (m_artistsView && m_artistsView->albumGrid()) m_artistsView->albumGrid()->setAvailablePlaylists(plPairs);
     if (m_trackTable) m_trackTable->setAvailablePlaylists(plPairs);
 
     auto addHeader = [&](const QString& text) {
@@ -3339,6 +3346,10 @@ void MainWindow::refreshCurrentView(bool resetColumnBrowser) {
                                   .arg(inboxNote, thumbNote));
     } else if (mode == ViewMode::Artists) {
         m_viewStack->setCurrentWidget(m_artistsView);
+        if (m_artistsView->albumGrid()) {
+            m_artistsView->albumGrid()->setInboxMode(m_viewingInbox);
+            m_artistsView->albumGrid()->setAvailableAlbumTypes(m_db.distinctAlbumTypes());
+        }
         const auto tracks = filterTracksByAlpha(
             applyCollectionLimits(filterTracksByThumb(
                 m_viewingInbox
