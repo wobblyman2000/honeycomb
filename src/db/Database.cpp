@@ -689,16 +689,36 @@ int Database::pruneMissingTracks(const QSet<QString>& seenPaths,
         return false;
     };
 
+    auto diskPathForTrack = [](QString p) -> QString {
+        if (p.startsWith("cue://")) p = p.mid(6);
+        const int hashIdx = p.indexOf('#');
+        if (hashIdx > 0) p = p.left(hashIdx);
+        return p;
+    };
+
     QVector<int64_t> toDelete;
     sqlite3_stmt* selectStmt = nullptr;
-    if (sqlite3_prepare_v2(m_db, "SELECT id, path FROM tracks WHERE is_inbox = 0", -1, &selectStmt, nullptr) != SQLITE_OK) {
+    if (sqlite3_prepare_v2(m_db, "SELECT id, path, is_inbox FROM tracks", -1, &selectStmt, nullptr) != SQLITE_OK) {
         return 0;
     }
     while (sqlite3_step(selectStmt) == SQLITE_ROW) {
         const int64_t id = sqlite3_column_int64(selectStmt, 0);
         const QString path = colText(selectStmt, 1);
-        if (!seenPaths.contains(path) && !isUnderUnmounted(path)) {
-            toDelete.append(id);
+        const bool isInbox = (sqlite3_column_int(selectStmt, 2) != 0);
+        const QString diskPath = diskPathForTrack(path);
+
+        if (isUnderUnmounted(diskPath)) continue;
+
+        if (isInbox) {
+            // Preserve valid Inbox tracks (even in external download folders),
+            // but prune any Inbox track whose file was deleted from disk.
+            if (!diskPath.isEmpty() && !QFileInfo::exists(diskPath)) {
+                toDelete.append(id);
+            }
+        } else {
+            if (!seenPaths.contains(path)) {
+                toDelete.append(id);
+            }
         }
     }
     sqlite3_finalize(selectStmt);
