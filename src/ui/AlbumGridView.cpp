@@ -491,6 +491,7 @@ void AlbumGridView::contextMenuEvent(QContextMenuEvent* event) {
     QAction* convertAct = toolsMenu->addAction(multi ? QString("Convert Audio Format (%1 Albums)...").arg(sel.size()) : QStringLiteral("Convert Audio Format (ffmpeg)..."));
     QAction* rgAct = toolsMenu->addAction(multi ? QString("Analyze Volume / ReplayGain (%1 Albums)...").arg(sel.size()) : QStringLiteral("Analyze Volume (ReplayGain)..."));
     QAction* drAct = !multi ? toolsMenu->addAction("Analyze Dynamic Range & Loudness (LUFS / DR)...") : nullptr;
+    QAction* verifyIntAct = toolsMenu->addAction(multi ? QString("Verify Audio Integrity (%1 Albums)...").arg(sel.size()) : QStringLiteral("Verify Audio File Integrity (FLAC / ffmpeg)..."));
     QAction* copyFolderAct = toolsMenu->addAction(multi ? QString("Copy %1 Albums to Folder...").arg(sel.size()) : QStringLiteral("Copy Album to Folder..."));
 
     QMenu* typeMenu = menu.addMenu("Set Album Type");
@@ -581,6 +582,8 @@ void AlbumGridView::contextMenuEvent(QContextMenuEvent* event) {
         else emit analyzeReplayGainAlbumRequested(*a);
     } else if (drAct && chosen == drAct) {
         emit analyzeDynamicRangeAlbumRequested(*a);
+    } else if (chosen == verifyIntAct) {
+        emit verifyIntegrityAlbumsRequested(sel);
     } else if (chosen == copyFolderAct) {
         emit copyAlbumsToFolderRequested(sel);
     } else if (openFolderAct && chosen == openFolderAct) {

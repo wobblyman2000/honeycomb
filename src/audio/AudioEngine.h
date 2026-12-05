@@ -63,6 +63,8 @@ public:
     QVector<AudioDevice> availableAudioDevices() const;
     void setAudioDevice(const QString& deviceName);
     QString currentAudioDevice() const { return m_audioDevice; }
+    void setExclusiveAudio(bool enabled);
+    bool exclusiveAudio() const { return m_exclusiveAudio; }
 
     State state() const { return m_state; }
 
@@ -95,6 +97,7 @@ private:
     QTimer* m_fadeInTimer = nullptr;
     double m_fadeInElapsed = 0.0;
     QString m_audioDevice = "auto";
+    bool m_exclusiveAudio = false;
     QString m_preloadedPath;
 
     bool m_eqEnabled = false;

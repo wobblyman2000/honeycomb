@@ -439,7 +439,7 @@ void ArtistsView::setDisplayMode(bool coversMode) {
     if (m_coverSizeSlider) m_coverSizeSlider->setVisible(coversMode);
 }
 
-void ArtistsView::rebuildTypePills(const QMap<QString, int>& typeCounts, int totalAlbums) {
+void ArtistsView::rebuildTypePills(const QMap<QString, int>& typeCounts, int totalAlbums, int appearsOnAlbums) {
     for (QPushButton* b : m_typePillButtons) {
         m_pillLayout->removeWidget(b);
         b->deleteLater();
@@ -453,11 +453,13 @@ void ArtistsView::rebuildTypePills(const QMap<QString, int>& typeCounts, int tot
 
     // If current filter isn't present for this artist, reset to All
     if (!m_typeFilter.isEmpty()) {
-        bool exists = false;
-        for (auto it = typeCounts.cbegin(); it != typeCounts.cend(); ++it) {
-            if (it.key().compare(m_typeFilter, Qt::CaseInsensitive) == 0 && it.value() > 0) {
-                exists = true;
-                break;
+        bool exists = (m_typeFilter == "__APPEARS_ON__" && appearsOnAlbums > 0);
+        if (!exists) {
+            for (auto it = typeCounts.cbegin(); it != typeCounts.cend(); ++it) {
+                if (it.key().compare(m_typeFilter, Qt::CaseInsensitive) == 0 && it.value() > 0) {
+                    exists = true;
+                    break;
+                }
             }
         }
         if (!exists) m_typeFilter.clear();
@@ -501,6 +503,9 @@ void ArtistsView::rebuildTypePills(const QMap<QString, int>& typeCounts, int tot
             addPill(t, QString("%1 (%2)").arg(t).arg(cnt));
         }
     }
+    if (appearsOnAlbums > 0) {
+        addPill(QStringLiteral("__APPEARS_ON__"), QString("Appears On (%1)").arg(appearsOnAlbums));
+    }
     m_pillLayout->addStretch(1);
 }
 
@@ -541,6 +546,29 @@ void ArtistsView::setTracks(const QVector<Track>& tracks) {
                 if (it->artHash.isEmpty() && !t.artHash.isEmpty()) it->artHash = t.artHash;
             }
             albumsPerArtist[key].insert(t.album.toLower());
+        }
+
+        // Collect "Appears On" tracks where track artist differs from albumArtist (compilations, soundtracks, duets)
+        if (!t.artist.trimmed().isEmpty()) {
+            for (const QString& part : t.artist.split(';', Qt::SkipEmptyParts)) {
+                const QString clean = part.trimmed();
+                const QString key = clean.toLower();
+                if (clean.isEmpty() || key == "various artists" || key == "unknown artist" || seenForTrack.contains(key)) {
+                    continue;
+                }
+                seenForTrack.insert(key);
+                auto it = m_groups.find(key);
+                if (it == m_groups.end()) {
+                    ArtistGroup g;
+                    g.name = clean;
+                    g.artHash = t.artHash;
+                    g.samplePath = t.path;
+                    g.appearsOnTracks.append(t);
+                    m_groups.insert(key, g);
+                } else {
+                    it->appearsOnTracks.append(t);
+                }
+            }
         }
     }
     for (auto it = m_groups.begin(); it != m_groups.end(); ++it) {
@@ -750,48 +778,66 @@ void ArtistsView::selectArtist(const QString& artistKey) {
         QString effType;
         QVector<Track> tracks;
     };
-    QHash<QString, AlbumBucket> byAlbum;
-    for (const Track& t : g.tracks) {
-        const QString ak = t.album.toLower();
-        auto& b = byAlbum[ak];
-        if (b.tracks.isEmpty()) {
-            b.info.album = t.album.isEmpty() ? "Unknown Album" : t.album;
-            b.info.albumArtist = !t.albumArtist.trimmed().isEmpty() ? t.albumArtist.trimmed() : g.name;
-            b.info.year = t.year;
-            b.info.genre = t.genre;
-            b.info.isCompilation = t.isCompilation;
-            b.info.albumType = t.albumType;
-            b.info.artHash = t.artHash;
-            b.info.firstTrackPath = t.path;
-            b.info.discCount = qMax(1, t.discNumber);
-        } else {
-            if (b.info.artHash.isEmpty() && !t.artHash.isEmpty()) b.info.artHash = t.artHash;
-            if (b.info.albumType.isEmpty() && !t.albumType.isEmpty()) b.info.albumType = t.albumType;
-            if (b.info.year == 0 && t.year > 0) b.info.year = t.year;
-            if (t.isCompilation) b.info.isCompilation = true;
-            if (t.discNumber > b.info.discCount) b.info.discCount = t.discNumber;
+    auto buildBuckets = [&](const QVector<Track>& srcTracks) {
+        QHash<QString, AlbumBucket> map;
+        for (const Track& t : srcTracks) {
+            const QString ak = (t.albumArtist.toLower() + "||" + t.album.toLower());
+            auto& b = map[ak];
+            if (b.tracks.isEmpty()) {
+                b.info.album = t.album.isEmpty() ? "Unknown Album" : t.album;
+                b.info.albumArtist = (t.isCompilation || t.albumArtist.compare("Various Artists", Qt::CaseInsensitive) == 0)
+                    ? QStringLiteral("Various Artists")
+                    : (!t.albumArtist.trimmed().isEmpty() ? t.albumArtist.trimmed() : g.name);
+                b.info.year = t.year;
+                b.info.genre = t.genre;
+                b.info.isCompilation = t.isCompilation;
+                b.info.albumType = t.albumType;
+                b.info.artHash = t.artHash;
+                b.info.firstTrackPath = t.path;
+                b.info.discCount = qMax(1, t.discNumber);
+            } else {
+                if (b.info.artHash.isEmpty() && !t.artHash.isEmpty()) b.info.artHash = t.artHash;
+                if (b.info.albumType.isEmpty() && !t.albumType.isEmpty()) b.info.albumType = t.albumType;
+                if (b.info.year == 0 && t.year > 0) b.info.year = t.year;
+                if (t.isCompilation) b.info.isCompilation = true;
+                if (t.discNumber > b.info.discCount) b.info.discCount = t.discNumber;
+            }
+            b.info.trackCount += 1;
+            b.info.totalDurationMs += t.durationMs;
+            b.tracks.append(t);
         }
-        b.info.trackCount += 1;
-        b.info.totalDurationMs += t.durationMs;
-        b.tracks.append(t);
-    }
+        for (auto it = map.begin(); it != map.end(); ++it) {
+            it->effType = effectiveAlbumType(it->info.albumType, it->info.isCompilation);
+        }
+        return map;
+    };
+
+    QHash<QString, AlbumBucket> byAlbum = buildBuckets(g.tracks);
+    QHash<QString, AlbumBucket> appearsByAlbum = buildBuckets(g.appearsOnTracks);
 
     // Count album types for dynamic filter pills
     QMap<QString, int> typeCounts;
-    for (auto it = byAlbum.begin(); it != byAlbum.end(); ++it) {
-        it->effType = effectiveAlbumType(it->info.albumType, it->info.isCompilation);
+    for (auto it = byAlbum.cbegin(); it != byAlbum.cend(); ++it) {
         typeCounts[it->effType] += 1;
     }
-    rebuildTypePills(typeCounts, byAlbum.size());
+    if (byAlbum.isEmpty() && !appearsByAlbum.isEmpty() && m_typeFilter.isEmpty()) {
+        m_typeFilter = QStringLiteral("__APPEARS_ON__");
+    }
+    rebuildTypePills(typeCounts, byAlbum.size(), appearsByAlbum.size());
 
-    // Filter by selected album-type pill
+    // Filter by selected album-type pill (or Appears On)
     QVector<AlbumBucket> albums;
-    albums.reserve(byAlbum.size());
-    for (const auto& b : byAlbum) {
-        if (!m_typeFilter.isEmpty()) {
-            if (b.effType.compare(m_typeFilter, Qt::CaseInsensitive) != 0) continue;
+    if (m_typeFilter == "__APPEARS_ON__") {
+        albums.reserve(appearsByAlbum.size());
+        for (const auto& b : appearsByAlbum) albums.append(b);
+    } else {
+        albums.reserve(byAlbum.size());
+        for (const auto& b : byAlbum) {
+            if (!m_typeFilter.isEmpty()) {
+                if (b.effType.compare(m_typeFilter, Qt::CaseInsensitive) != 0) continue;
+            }
+            albums.append(b);
         }
-        albums.append(b);
     }
 
     // Sort albums according to user's sort selection

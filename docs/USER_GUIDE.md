@@ -1,4 +1,4 @@
-# Honeycomb User Guide (v4.8.0)
+# Honeycomb User Guide (v5.0.0)
 
 **Honeycomb** is a high-performance Linux music library manager and audiophile audio player built with Qt 6, SQLite, TagLib, and libmpv. It is designed for large local collections with rich visual browsing, deep metadata tools, and bit-accurate playback.
 

@@ -261,11 +261,11 @@ void HelpDialog::buildSections() {
   <li><b>Band Members &amp; Related Artists Strip</b>: Bidirectional relationship graph showing clickable pills for <b>Members</b>, <b>Member of</b>, and <b>Related</b> artists. Click any highlighted pill to jump straight to that artist's page!
     <ul>
       <li>Use <b><code>+ Link Member / Band</code></b> to manually link bands, solo careers, and side projects (with library autocomplete and optional instrument/role).</li>
-      <li>Use <b><code>✨ Fetch Members</code></b> to automatically import band members and associated bands from <b>MusicBrainz</b> in one click.</li>
+      <li>Use <b><code>✨ Fetch Members</code></b> to automatically import band members and associated bands from <b>MusicBrainz</b> in one click, or run <b><code>Tools → Batch Fetch Band Members &amp; Related Artists (MusicBrainz)...</code></b> to link your entire library automatically.</li>
       <li>Also auto-imports <code>BAND_MEMBERS</code>, <code>INVOLVEDPEOPLE</code>, and <code>RELATED_ARTISTS</code> tags during library scans.</li>
     </ul>
   </li>
-  <li><b>Dynamic Album-Type Filter Pills</b>: Live counts for the selected artist (e.g. <code>All (14)</code>, <code>Studio (8)</code>, <code>Live (3)</code>, <code>Compilation (2)</code>, <code>Box Set (1)</code>, plus custom types).</li>
+  <li><b>Dynamic Album-Type Filter Pills &amp; "Appears On"</b>: Live counts for the selected artist (e.g. <code>All (14)</code>, <code>Studio (8)</code>, <code>Live (3)</code>, <code>Compilation (2)</code>, <code>Box Set (1)</code>, plus an automatic <b><code>Appears On (N)</code></b> pill for compilations, soundtracks, and guest appearances under other album artists).</li>
   <li><b>Large Album Covers (Default) vs. Tracks Toggle</b>: Defaults to huge crisp album covers (adjustable <code>120px–360px</code> via slider or <code>Ctrl+Wheel</code>) with the <b>exact same right-click menu and track drawer</b> as Album View! Sort by Year ↑, Year ↓, Title A–Z, <b>Group by Type</b>, or <b>Group by Decade</b>, or toggle to <b>☰ Tracks</b> anytime.</li>
 </ul>
 
@@ -304,10 +304,11 @@ void HelpDialog::buildSections() {
 
     // 5. Playback Engine & Audiophile Audio
     add("🎧", "5. Playback Engine & Audiophile Audio", R"HTML(
-<h2>libmpv Audiophile Engine</h2>
+<h2>libmpv Audiophile Engine &amp; Audio Output Device</h2>
 <ul>
   <li>Powered by <b>libmpv</b> for native, gapless playback of FLAC, ALAC, WAV, AIFF, DSD/DSF/DFF, WavPack, APE, Opus, Ogg Vorbis, MP3, AAC/M4A, and WMA.</li>
   <li>Displays real-time format, sample rate, bit depth, and bitrate (e.g., <code>FLAC • 24-bit / 96 kHz • 2840 kbps</code>).</li>
+  <li><b>Audio Output Device Switcher &amp; Exclusive Hardware Mode (<code>Controls → 🔊 Audio Output Device</code>)</b>: Switch live between PipeWire, PulseAudio, and ALSA hardware DACs/headphones without leaving Honeycomb, and toggle <b>Exclusive Hardware Mode (Bit-Perfect)</b>.</li>
 </ul>
 
 <h2>ReplayGain &amp; Smart Gain</h2>
@@ -443,8 +444,12 @@ void HelpDialog::buildSections() {
   <li><b>BPM (Tempo) Analyzer (<code>Tools → Analyze BPM...</code>)</b>: Detects beats-per-minute and writes BPM tags for DJing or workout Smart Collections.</li>
 </ul>
 
-<h2>Library Health, Duplicates &amp; Smart Ratings</h2>
+<h2>Library Health, Integrity, Duplicates &amp; Discovery</h2>
 <ul>
+  <li><b>🎲 Spin the Crate (<code>Controls / Tools → Spin the Crate...</code>)</b>: Visual big-cover album discovery with <b>Random Covers</b> (filter by Genre, Decade, or Album Type + Re-Roll), <b>Forgotten Gems</b> (4–5★ or Loved albums unplayed recently), and <b>Never Played</b> albums.</li>
+  <li><b>Verify Audio File Integrity (<code>Tools → Verify Audio File Integrity...</code> or right-click album → Tools)</b>: Multi-threaded verifier running <code>flac -t</code> (bit-exact MD5 check) and <code>ffmpeg</code> stream decoding to catch silent bit-rot or corrupted rips, with CSV report export.</li>
+  <li><b>Incomplete Albums &amp; Track-Gap Auditor (<code>Tools → Incomplete Albums &amp; Track-Gap Auditor...</code>)</b>: Detects missing Track 1, numbering gaps (e.g., missing track 4), duplicate track numbers, and missing discs in multi-disc sets.</li>
+  <li><b>Sync Ratings, Love &amp; Play Counts → Audio File Tags (<code>Tools</code>)</b>: Writes standard <code>FMPS_RATING</code>, <code>RATING</code>, <code>PLAY_COUNT</code>, and <code>LOVED</code> tags into your audio files (and reads them back automatically on fresh scans).</li>
   <li><b>Duplicate Track Finder &amp; Quality Comparator (<code>Tools</code>)</b>: Finds duplicate songs across your library and compares format, sample rate, bit depth, bitrate, and file size side-by-side so you can keep the highest-quality lossless copy.</li>
   <li><b>Library Health &amp; Missing Tracks (<code>Tools</code>)</b>: Audits broken file paths, missing cover art, missing year/genre tags, and incomplete albums.</li>
   <li><b>Auto-Rate Tracks (Smart Rating Engine)</b>: Automatically computes star ratings based on play count, skip count, and love status.</li>

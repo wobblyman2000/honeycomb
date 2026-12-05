@@ -462,9 +462,16 @@ QVector<AudioEngine::AudioDevice> AudioEngine::availableAudioDevices() const {
 
 void AudioEngine::setAudioDevice(const QString& deviceName) {
     m_audioDevice = deviceName.isEmpty() ? QString("auto") : deviceName;
-    if (!m_mpv) return;
     const QByteArray utf8 = m_audioDevice.toUtf8();
-    mpv_set_property_string(m_mpv, "audio-device", utf8.constData());
+    if (m_mpv) mpv_set_property_string(m_mpv, "audio-device", utf8.constData());
+    if (m_fadeOutMpv) mpv_set_property_string(m_fadeOutMpv, "audio-device", utf8.constData());
+}
+
+void AudioEngine::setExclusiveAudio(bool enabled) {
+    m_exclusiveAudio = enabled;
+    const char* val = enabled ? "yes" : "no";
+    if (m_mpv) mpv_set_property_string(m_mpv, "audio-exclusive", val);
+    if (m_fadeOutMpv) mpv_set_property_string(m_fadeOutMpv, "audio-exclusive", val);
 }
 
 } // namespace honeycomb

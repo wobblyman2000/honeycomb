@@ -276,6 +276,28 @@ Track scanFile(const QFileInfo& fi, const QString& artCacheDir, QHash<QString, Q
             }
         }
     }
+    if (props.contains("FMPS_RATING") && !props["FMPS_RATING"].isEmpty()) {
+        const double r = QString::fromStdWString(props["FMPS_RATING"].front().toWString()).trimmed().toDouble();
+        if (r > 0.0 && r <= 1.0) t.rating = qBound(0, static_cast<int>(qRound(r * 10.0)), 10);
+    } else if (props.contains("RATING") && !props["RATING"].isEmpty()) {
+        const double r = QString::fromStdWString(props["RATING"].front().toWString()).trimmed().toDouble();
+        if (r > 0.0 && r <= 5.0) t.rating = qBound(0, static_cast<int>(qRound(r * 2.0)), 10);
+        else if (r > 5.0 && r <= 10.0) t.rating = qBound(0, static_cast<int>(qRound(r)), 10);
+        else if (r > 10.0 && r <= 100.0) t.rating = qBound(0, static_cast<int>(qRound(r / 10.0)), 10);
+    }
+    for (const char* pcKey : {"PLAY_COUNT", "PLAYCOUNT", "FMPS_PLAYCOUNT"}) {
+        if (props.contains(pcKey) && !props[pcKey].isEmpty()) {
+            const int pc = QString::fromStdWString(props[pcKey].front().toWString()).trimmed().toInt();
+            if (pc > 0) {
+                t.playCount = pc;
+                break;
+            }
+        }
+    }
+    if (props.contains("LOVED") && !props["LOVED"].isEmpty()) {
+        const QString lv = QString::fromStdWString(props["LOVED"].front().toWString()).trimmed().toLower();
+        if (lv == "1" || lv == "true" || lv == "yes") t.isLoved = true;
+    }
 
     if (const TagLib::AudioProperties* ap = ref.audioProperties()) {
         t.durationMs = static_cast<int64_t>(ap->lengthInMilliseconds());

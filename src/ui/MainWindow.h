@@ -102,6 +102,11 @@ private:
     void copyTracksToFolder(const QVector<Track>& tracks);
     void exportEmbeddedArtToFolders();
     void embedFolderArtIntoFiles();
+    void openAudioIntegrityDialog(const QVector<Track>& tracks = {});
+    void openBatchArtistLinksDialog();
+    void openCratePickerDialog();
+    void openIncompleteAlbumsDialog();
+    void syncRatingsToAudioFiles();
 
     void openAlbumDrawer(const Album& album);
     void closeAlbumDrawer();

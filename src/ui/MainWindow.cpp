@@ -2,10 +2,12 @@
 #include "AcoustIdDialog.h"
 #include "AppIcon.h"
 #include "AppearanceDialog.h"
+#include "AudioIntegrityDialog.h"
 #include "AutoOrganizeDialog.h"
 #include "AutoRateDialog.h"
 #include "AutoTagDialog.h"
 #include "AutoTagFilenameDialog.h"
+#include "BatchArtistLinksDialog.h"
 #include "BatchCoverArtDialog.h"
 #include "BatchTagToolsDialog.h"
 #include "BpmAnalyzerDialog.h"
@@ -13,6 +15,7 @@
 #include "CommandPaletteDialog.h"
 #include "ConvertDialog.h"
 #include "CoverArtDialog.h"
+#include "CratePickerDialog.h"
 #include "CustomTagsDialog.h"
 #include "DeviceSyncDialog.h"
 #include "DuplicateFinderDialog.h"
@@ -20,6 +23,9 @@
 #include "EqualizerDialog.h"
 #include "HelpDialog.h"
 #include "HighlightRulesDialog.h"
+#include "IncompleteAlbumsDialog.h"
+#include <taglib/fileref.h>
+#include <taglib/tpropertymap.h>
 #include "LibraryHealthDialog.h"
 #include "LyricsEditorDialog.h"
 #include "PlaylistMixerDialog.h"
@@ -2418,6 +2424,10 @@ void MainWindow::setupUi() {
             DynamicRangeDialog dlg(tracks, this);
             dlg.exec();
         }
+    });
+    connect(grid, &AlbumGridView::verifyIntegrityAlbumsRequested, this, [this, collectTracksForAlbums](const QVector<Album>& albums) {
+        const auto all = collectTracksForAlbums(albums);
+        if (!all.isEmpty()) openAudioIntegrityDialog(all);
     });
     connect(grid, &AlbumGridView::copyAlbumsToFolderRequested, this, [this, collectTracksForAlbums](const QVector<Album>& albums) {
         const auto all = collectTracksForAlbums(albums);
@@ -5578,12 +5588,53 @@ void MainWindow::setupMenuBar() {
     connect(jumpSc, &QShortcut::activated, this, &MainWindow::jumpToPlayingTrack);
     connect(ctrlMenu->addAction("Save Queue as Playlist..."), &QAction::triggered, this, &MainWindow::saveQueueAsPlaylist);
     ctrlMenu->addSeparator();
+    connect(ctrlMenu->addAction("🎲 Spin the Crate (Visual Album Discovery)..."), &QAction::triggered, this, &MainWindow::openCratePickerDialog);
     connect(ctrlMenu->addAction("Auto-DJ Settings..."), &QAction::triggered, this, &MainWindow::openAutoDjSettings);
     connect(ctrlMenu->addAction("10-Band Equalizer..."), &QAction::triggered, this, &MainWindow::openEqualizer);
     connect(ctrlMenu->addAction("DSP Effects & Sleep Timer..."), &QAction::triggered, this, &MainWindow::openDspSleepDialog);
+    ctrlMenu->addSeparator();
+    QMenu* audioOutMenu = ctrlMenu->addMenu("🔊 Audio Output Device");
+    // Restore saved audio output device & exclusive mode on startup
+    {
+        QSettings audioCfg("Honeycomb", "Honeycomb");
+        const QString savedDev = audioCfg.value("audio/device", "auto").toString();
+        const bool savedExcl = audioCfg.value("audio/exclusive", false).toBool();
+        if (m_audio) {
+            if (!savedDev.isEmpty() && savedDev != "auto") m_audio->setAudioDevice(savedDev);
+            if (savedExcl) m_audio->setExclusiveAudio(true);
+        }
+    }
+    connect(audioOutMenu, &QMenu::aboutToShow, this, [this, audioOutMenu]() {
+        audioOutMenu->clear();
+        if (!m_audio) return;
+        const QString curDev = m_audio->currentAudioDevice();
+        const auto devs = m_audio->availableAudioDevices();
+        for (const auto& d : devs) {
+            QAction* act = audioOutMenu->addAction(d.description);
+            act->setCheckable(true);
+            act->setChecked(d.name == curDev);
+            connect(act, &QAction::triggered, this, [this, devName = d.name, devDesc = d.description]() {
+                m_audio->setAudioDevice(devName);
+                QSettings("Honeycomb", "Honeycomb").setValue("audio/device", devName);
+                updateStatusSelection(QString("Audio Output → %1").arg(devDesc));
+            });
+        }
+        audioOutMenu->addSeparator();
+        QAction* exclAct = audioOutMenu->addAction("Exclusive Hardware Mode (Bit-Perfect)");
+        exclAct->setCheckable(true);
+        exclAct->setChecked(m_audio->exclusiveAudio());
+        connect(exclAct, &QAction::toggled, this, [this](bool on) {
+            m_audio->setExclusiveAudio(on);
+            QSettings("Honeycomb", "Honeycomb").setValue("audio/exclusive", on);
+            updateStatusSelection(on ? "Exclusive Hardware Audio enabled (Bit-Perfect)"
+                                     : "Exclusive Hardware Audio disabled");
+        });
+    });
 
     // Tools
     QMenu* toolsMenu = mb->addMenu("&Tools");
+    connect(toolsMenu->addAction("🎲 Spin the Crate (Visual Album Discovery)..."), &QAction::triggered, this, &MainWindow::openCratePickerDialog);
+    toolsMenu->addSeparator();
     connect(toolsMenu->addAction("Batch Download Missing Cover Art..."), &QAction::triggered, this, &MainWindow::openBatchCoverArtDialog);
     connect(toolsMenu->addAction("Export Embedded Art → cover.jpg (Album Folders)..."), &QAction::triggered, this, &MainWindow::exportEmbeddedArtToFolders);
     connect(toolsMenu->addAction("Embed Local Folder Art (cover.jpg) → Audio Files..."), &QAction::triggered, this, &MainWindow::embedFolderArtIntoFiles);
@@ -5601,6 +5652,11 @@ void MainWindow::setupMenuBar() {
         if (m_scanStatusLabel) m_scanStatusLabel->setText("Checking missing artist logos...");
         m_artistImageCache->fetchLogoBatch(artists);
     });
+    connect(toolsMenu->addAction("Batch Fetch Band Members & Related Artists (MusicBrainz)..."), &QAction::triggered, this, &MainWindow::openBatchArtistLinksDialog);
+    toolsMenu->addSeparator();
+    connect(toolsMenu->addAction("Verify Audio File Integrity (FLAC / ffmpeg)..."), &QAction::triggered, this, [this]() { openAudioIntegrityDialog(); });
+    connect(toolsMenu->addAction("Incomplete Albums & Track-Gap Auditor..."), &QAction::triggered, this, &MainWindow::openIncompleteAlbumsDialog);
+    connect(toolsMenu->addAction("Sync Ratings, Love & Play Counts → Audio File Tags..."), &QAction::triggered, this, &MainWindow::syncRatingsToAudioFiles);
     connect(toolsMenu->addAction("Identify Tracks (AcoustID Fingerprint)..."), &QAction::triggered, this, [this]() { openAcoustIdDialog(); });
     connect(toolsMenu->addAction("Analyze BPM (Tempo)..."), &QAction::triggered, this, [this]() { openBpmAnalyzer(); });
     connect(toolsMenu->addAction("Quick Command Palette (Ctrl+K)..."), &QAction::triggered, this, &MainWindow::openCommandPalette);
@@ -8315,6 +8371,121 @@ void MainWindow::embedFolderArtIntoFiles() {
         this, "Embed Folder Art Complete",
         QString("Embedded local folder artwork into <b>%1</b> of %2 track(s) that were missing art.")
             .arg(embedded).arg(missing.size()));
+}
+
+void MainWindow::openAudioIntegrityDialog(const QVector<Track>& tracks) {
+    QVector<Track> target = tracks;
+    if (target.isEmpty()) {
+        target = m_db.queryTracks(
+            RuleGroup{}, QString{}, SortOrder::AlbumArtistYear, QString{}, QString{}, 0, LimitOrder::Random);
+    }
+    if (target.isEmpty()) {
+        QMessageBox::information(this, "Verify Audio Integrity", "No tracks in library to verify.");
+        return;
+    }
+    AudioIntegrityDialog dlg(target, this);
+    dlg.exec();
+}
+
+void MainWindow::openBatchArtistLinksDialog() {
+    QStringList artists = m_db.distinctValuesForField(FilterField::AlbumArtist);
+    artists.append(m_db.distinctValuesForField(FilterField::Artist));
+    BatchArtistLinksDialog dlg(&m_db, artists, this);
+    dlg.exec();
+    if (m_artistsView && m_viewStack && m_viewStack->currentWidget() == m_artistsView) {
+        refreshCurrentView(false);
+    }
+}
+
+void MainWindow::openCratePickerDialog() {
+    CratePickerDialog dlg(&m_db, m_artCache, this);
+    connect(&dlg, &CratePickerDialog::playAlbumRequested, this, [this](const Album& alb) {
+        const auto tracks = queryTracksForAlbum(Collection{}, alb);
+        if (!tracks.isEmpty()) playQueue(tracks, 0);
+    });
+    connect(&dlg, &CratePickerDialog::queueAlbumRequested, this, [this](const Album& alb) {
+        const auto tracks = queryTracksForAlbum(Collection{}, alb);
+        for (const auto& t : tracks) enqueueTrack(t);
+        if (!tracks.isEmpty()) {
+            updateStatusSelection(QString("Queued \"%1\" (%2 tracks)").arg(alb.album).arg(tracks.size()));
+        }
+    });
+    dlg.exec();
+}
+
+void MainWindow::openIncompleteAlbumsDialog() {
+    const QVector<Track> allTracks = m_db.queryTracks(
+        RuleGroup{}, QString{}, SortOrder::AlbumArtistYear, QString{}, QString{}, 0, LimitOrder::Random);
+    IncompleteAlbumsDialog dlg(allTracks, this);
+    connect(&dlg, &IncompleteAlbumsDialog::editTracksRequested, this, [this](const QVector<Track>& tracks) {
+        if (!tracks.isEmpty()) openTagEditor(tracks);
+    });
+    dlg.exec();
+}
+
+void MainWindow::syncRatingsToAudioFiles() {
+    const auto ans = QMessageBox::question(
+        this, "Sync Ratings, Love & Play Counts to Audio Files",
+        "Write standard FMPS_RATING, RATING (0–100), PLAY_COUNT, and LOVED tags into every rated, loved, "
+        "or played audio file in your library so your curation is permanently backed up inside the files?");
+    if (ans != QMessageBox::Yes) return;
+
+    const QVector<Track> allTracks = m_db.queryTracks(
+        RuleGroup{}, QString{}, SortOrder::AlbumArtistYear, QString{}, QString{}, 0, LimitOrder::Random);
+    QVector<Track> toSync;
+    for (const Track& t : allTracks) {
+        if ((t.rating > 0 || t.playCount > 0 || t.isLoved) &&
+            !t.path.startsWith("cue://") && !t.path.contains("#cue=")) {
+            toSync.append(t);
+        }
+    }
+    if (toSync.isEmpty()) {
+        QMessageBox::information(this, "Sync Ratings & Play Counts",
+                                 "No rated, loved, or played tracks found to sync yet.");
+        return;
+    }
+
+    QProgressDialog progress("Writing ratings & play counts to audio files...", "Cancel", 0, toSync.size(), this);
+    progress.setWindowModality(Qt::WindowModal);
+    progress.setMinimumDuration(300);
+
+    int written = 0;
+    int failed = 0;
+    for (int i = 0; i < toSync.size(); ++i) {
+        if (progress.wasCanceled()) break;
+        progress.setValue(i);
+        const Track& t = toSync[i];
+
+        const QByteArray pathUtf8 = t.path.toUtf8();
+        TagLib::FileRef ref(pathUtf8.constData());
+        if (ref.isNull() || !ref.file()) {
+            ++failed;
+            continue;
+        }
+        TagLib::PropertyMap props = ref.file()->properties();
+        if (t.rating > 0) {
+            const double fmps = static_cast<double>(t.rating) / 10.0;
+            const int pct = t.rating * 10;
+            props.replace("FMPS_RATING", TagLib::StringList(TagLib::String(QString::number(fmps, 'f', 1).toStdString())));
+            props.replace("RATING", TagLib::StringList(TagLib::String(QString::number(pct).toStdString())));
+        }
+        if (t.playCount > 0) {
+            props.replace("PLAY_COUNT", TagLib::StringList(TagLib::String(QString::number(t.playCount).toStdString())));
+        }
+        if (t.isLoved) {
+            props.replace("LOVED", TagLib::StringList(TagLib::String("1")));
+        }
+        ref.file()->setProperties(props);
+        if (ref.file()->save()) ++written;
+        else ++failed;
+    }
+    progress.setValue(toSync.size());
+
+    updateStatusSelection(QString("Synced ratings/play counts to %1 audio file(s) (%2 failed)").arg(written).arg(failed));
+    QMessageBox::information(
+        this, "Sync Complete",
+        QString("Wrote FMPS_RATING / RATING / PLAY_COUNT / LOVED tags to <b>%1</b> audio file(s).<br>Failed / unsupported: %2")
+            .arg(written).arg(failed));
 }
 
 } // namespace honeycomb

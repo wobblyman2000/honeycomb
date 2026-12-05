@@ -45,6 +45,7 @@ private:
         QString artHash;
         QString samplePath;
         QVector<Track> tracks;
+        QVector<Track> appearsOnTracks;
         int albumCount = 0;
         int64_t totalDurationMs = 0;
     };
@@ -52,7 +53,7 @@ private:
     void rebuildArtistList();
     void hydrateNextBatch();
     void selectArtist(const QString& artistKey);
-    void rebuildTypePills(const QMap<QString, int>& typeCounts, int totalAlbums);
+    void rebuildTypePills(const QMap<QString, int>& typeCounts, int totalAlbums, int appearsOnAlbums = 0);
     void rebuildLinksBar(const QString& artistName);
     void openAddLinkDialog();
     void fetchMembersFromMusicBrainz();
