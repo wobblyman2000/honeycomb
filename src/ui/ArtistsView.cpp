@@ -101,19 +101,30 @@ ArtistsView::ArtistsView(ArtCache* artCache,
     leftLay->setContentsMargins(0, 0, 4, 0);
     leftLay->setSpacing(6);
 
-    auto* filterRow = new QHBoxLayout();
-    filterRow->setSpacing(4);
     m_filterEdit = new QLineEdit(leftPane);
     m_filterEdit->setPlaceholderText("Filter artists...");
     m_filterEdit->setClearButtonEnabled(true);
+    leftLay->addWidget(m_filterEdit);
+
+    auto* sortRow = new QHBoxLayout();
+    sortRow->setContentsMargins(0, 0, 0, 0);
+    sortRow->setSpacing(6);
+    auto* sortLbl = new QLabel("Sort:", leftPane);
+    sortLbl->setStyleSheet("color: #8c92a4; font-size: 11px;");
     m_artistSortCombo = new QComboBox(leftPane);
     m_artistSortCombo->addItems({"A–Z", "Most Albums", "Most Tracks"});
     m_artistSortCombo->setCurrentIndex(savedArtistSort);
+    m_artistSortCombo->setSizeAdjustPolicy(QComboBox::AdjustToContents);
+    m_artistSortCombo->setMinimumWidth(120);
     m_artistSortCombo->setToolTip("Sort artist list");
-    m_artistSortCombo->setFixedWidth(96);
-    filterRow->addWidget(m_filterEdit, 1);
-    filterRow->addWidget(m_artistSortCombo);
-    leftLay->addLayout(filterRow);
+    m_artistCountLabel = new QLabel("", leftPane);
+    m_artistCountLabel->setStyleSheet("color: #8c92a4; font-size: 11px;");
+    m_artistCountLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    sortRow->addWidget(sortLbl);
+    sortRow->addWidget(m_artistSortCombo);
+    sortRow->addStretch(1);
+    sortRow->addWidget(m_artistCountLabel);
+    leftLay->addLayout(sortRow);
 
     m_artistList = new QListWidget(leftPane);
     m_artistList->setIconSize(QSize(48, 48));
@@ -121,10 +132,6 @@ ArtistsView::ArtistsView(ArtCache* artCache,
     m_artistList->setSpacing(2);
     m_artistList->setContextMenuPolicy(Qt::CustomContextMenu);
     leftLay->addWidget(m_artistList, 1);
-
-    m_artistCountLabel = new QLabel("", leftPane);
-    m_artistCountLabel->setStyleSheet("color: #8c92a4; font-size: 11px; padding: 0 4px;");
-    leftLay->addWidget(m_artistCountLabel);
 
     // Right: Artist hero banner + Controls bar + Discography stack (Large Covers Grid / Tracks Tree)
     auto* rightPane = new QWidget(splitter);
@@ -157,14 +164,22 @@ ArtistsView::ArtistsView(ArtCache* artCache,
     m_bannerGenres->setStyleSheet("font-size: 11px; color: #f5a623; background: transparent; border: none;");
     m_bannerGenres->setVisible(false);
 
-    auto* banBtns = new QHBoxLayout();
-    banBtns->setSpacing(6);
+    auto* banPlayRow = new QHBoxLayout();
+    banPlayRow->setSpacing(6);
     m_playAllBtn = new QPushButton("▶ Play All", banner);
     m_shuffleBtn = new QPushButton("🔀 Shuffle", banner);
     m_queueAllBtn = new QPushButton("+ Queue", banner);
-    m_setPicBtn = new QPushButton("Change Picture...", banner);
-    m_setLogoBtn = new QPushButton("Set Logo...", banner);
-    m_setLogoBtn->setToolTip("Choose a transparent PNG band logo (also shown in Theater Mode)");
+    banPlayRow->addWidget(m_playAllBtn);
+    banPlayRow->addWidget(m_shuffleBtn);
+    banPlayRow->addWidget(m_queueAllBtn);
+    banPlayRow->addStretch(1);
+
+    auto* banToolsRow = new QHBoxLayout();
+    banToolsRow->setSpacing(6);
+    m_setPicBtn = new QPushButton("Picture...", banner);
+    m_setPicBtn->setToolTip("Set custom artist portrait picture");
+    m_setLogoBtn = new QPushButton("Logo...", banner);
+    m_setLogoBtn->setToolTip("Choose a transparent PNG band logo (shown in Artist View, Now Playing & Theater Mode)");
     connect(m_setLogoBtn, &QPushButton::clicked, this, [this]() {
         if (m_selectedKey.isEmpty() || !m_groups.contains(m_selectedKey)) return;
         const QString file = QFileDialog::getOpenFileName(
@@ -175,26 +190,24 @@ ArtistsView::ArtistsView(ArtCache* artCache,
             selectArtist(m_selectedKey);
         }
     });
-    banBtns->addWidget(m_playAllBtn);
-    banBtns->addWidget(m_shuffleBtn);
-    banBtns->addWidget(m_queueAllBtn);
-    banBtns->addWidget(m_setPicBtn);
-    banBtns->addWidget(m_setLogoBtn);
     m_addLinkBtn = new QPushButton("+ Link Member / Band", banner);
     m_addLinkBtn->setToolTip("Link band members, solo projects, or related artists bidirectionally");
     connect(m_addLinkBtn, &QPushButton::clicked, this, &ArtistsView::openAddLinkDialog);
     m_fetchMembersBtn = new QPushButton("✨ Fetch Members", banner);
     m_fetchMembersBtn->setToolTip("Auto-fetch band members & associated bands from MusicBrainz");
     connect(m_fetchMembersBtn, &QPushButton::clicked, this, &ArtistsView::fetchMembersFromMusicBrainz);
-    banBtns->addWidget(m_addLinkBtn);
-    banBtns->addWidget(m_fetchMembersBtn);
-    banBtns->addStretch(1);
+    banToolsRow->addWidget(m_setPicBtn);
+    banToolsRow->addWidget(m_setLogoBtn);
+    banToolsRow->addWidget(m_addLinkBtn);
+    banToolsRow->addWidget(m_fetchMembersBtn);
+    banToolsRow->addStretch(1);
 
     banTextLay->addWidget(m_bannerLogo);
     banTextLay->addWidget(m_bannerTitle);
     banTextLay->addWidget(m_bannerMeta);
     banTextLay->addWidget(m_bannerGenres);
-    banTextLay->addLayout(banBtns);
+    banTextLay->addLayout(banPlayRow);
+    banTextLay->addLayout(banToolsRow);
 
     banLay->addWidget(m_bannerPic);
     banLay->addLayout(banTextLay, 1);
@@ -232,17 +245,29 @@ ArtistsView::ArtistsView(ArtCache* artCache,
     m_linksBar->setVisible(false);
     rightLay->addWidget(m_linksBar);
 
-    // Controls bar: Album-type filter pills (left) + View mode / Sort / Cover Size slider (right)
+    // Row 1: Album-type filter pills (scrollable horizontally so many types never crush controls)
+    auto* pillScroll = new QScrollArea(rightPane);
+    pillScroll->setWidgetResizable(true);
+    pillScroll->setFrameShape(QFrame::NoFrame);
+    pillScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    pillScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    pillScroll->setFixedHeight(30);
+    pillScroll->setStyleSheet("background: transparent;");
+    m_pillContainer = new QWidget(pillScroll);
+    m_pillContainer->setStyleSheet("background: transparent;");
+    m_pillLayout = new QHBoxLayout(m_pillContainer);
+    m_pillLayout->setContentsMargins(0, 0, 0, 0);
+    m_pillLayout->setSpacing(5);
+    pillScroll->setWidget(m_pillContainer);
+    rightLay->addWidget(pillScroll);
+
+    // Row 2: Sort / Group selector + Cover Size slider + Covers / Tracks view toggle
     auto* controlsRow = new QHBoxLayout();
     controlsRow->setContentsMargins(0, 0, 0, 0);
     controlsRow->setSpacing(8);
 
-    m_pillContainer = new QWidget(rightPane);
-    m_pillLayout = new QHBoxLayout(m_pillContainer);
-    m_pillLayout->setContentsMargins(0, 0, 0, 0);
-    m_pillLayout->setSpacing(5);
-    controlsRow->addWidget(m_pillContainer, 1);
-
+    auto* albSortLbl = new QLabel("Sort:", rightPane);
+    albSortLbl->setStyleSheet("color: #8c92a4; font-size: 11px;");
     m_albumSortCombo = new QComboBox(rightPane);
     m_albumSortCombo->addItems({
         "Year ↑ (Oldest)",
@@ -252,15 +277,19 @@ ArtistsView::ArtistsView(ArtCache* artCache,
         "Group by Decade"
     });
     m_albumSortCombo->setCurrentIndex(savedAlbumSort);
+    m_albumSortCombo->setSizeAdjustPolicy(QComboBox::AdjustToContents);
+    m_albumSortCombo->setMinimumWidth(145);
     m_albumSortCombo->setToolTip("Sort or group this artist's discography");
+    controlsRow->addWidget(albSortLbl);
     controlsRow->addWidget(m_albumSortCombo);
+    controlsRow->addStretch(1);
 
     m_zoomLabel = new QLabel("Cover:", rightPane);
     m_zoomLabel->setStyleSheet("color: #8c92a4; font-size: 11px;");
     m_coverSizeSlider = new QSlider(Qt::Horizontal, rightPane);
     m_coverSizeSlider->setRange(120, 360);
     m_coverSizeSlider->setValue(savedArtSize);
-    m_coverSizeSlider->setFixedWidth(100);
+    m_coverSizeSlider->setFixedWidth(110);
     m_coverSizeSlider->setToolTip("Adjust album cover size (or Ctrl+Scroll over covers)");
     controlsRow->addWidget(m_zoomLabel);
     controlsRow->addWidget(m_coverSizeSlider);
