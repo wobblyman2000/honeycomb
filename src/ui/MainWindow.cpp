@@ -501,60 +501,13 @@ void MainWindow::setupUi() {
     m_sidebarList->viewport()->installEventFilter(this);
     leftLayout->addWidget(m_sidebarList, 1);
 
-    auto* colBtnRow = new QHBoxLayout();
-    colBtnRow->setSpacing(6);
-    auto* newColBtn = new QPushButton("+ Collection", m_leftPane);
-    newColBtn->setToolTip("Create a new filtered Collection or Smart Playlist");
-    m_newColBtn = newColBtn;
-    auto* newColFolderBtn = new QPushButton("+ Folder", m_leftPane);
-    newColFolderBtn->setToolTip("Create a folder to group related Collections / Filters");
-    colBtnRow->addWidget(newColBtn, 1);
-    colBtnRow->addWidget(newColFolderBtn);
-    connect(newColFolderBtn, &QPushButton::clicked, this, &MainWindow::onNewCollectionFolder);
-
-    auto* plBtnRow = new QHBoxLayout();
-    plBtnRow->setSpacing(6);
-    auto* newPlBtn = new QPushButton("+ Playlist", m_leftPane);
-    newPlBtn->setToolTip("Create a new manual playlist");
-    auto* importM3uBtn = new QPushButton("Import...", m_leftPane);
-    importM3uBtn->setToolTip("Import M3U / M3U8 / PLS / XSPF playlist");
-    plBtnRow->addWidget(newPlBtn, 1);
-    plBtnRow->addWidget(importM3uBtn, 1);
-
-    auto* folderBtnRow = new QHBoxLayout();
-    folderBtnRow->setSpacing(6);
-    auto* addFolderBtn = new QPushButton("Folders...", m_leftPane);
-    addFolderBtn->setToolTip("Manage Library Folders");
-    m_addFolderBtn = addFolderBtn;
-    auto* inboxScanBtn = new QPushButton("To Inbox...", m_leftPane);
-    inboxScanBtn->setToolTip("Scan a folder straight into Inbox quarantine");
-    folderBtnRow->addWidget(addFolderBtn, 1);
-    folderBtnRow->addWidget(inboxScanBtn, 1);
-    auto* rescanBtn = new QPushButton("Rescan Library", m_leftPane);
-    m_rescanBtn = rescanBtn;
-    auto* autoWatchChk = new QCheckBox("Auto-watch folders", m_leftPane);
+    // Initialize auto-watch from Preferences (Edit -> Preferences)
     {
         QSettings s("Honeycomb", "Honeycomb");
         const bool watchOn = s.value("library/autoWatch", true).toBool();
-        autoWatchChk->setChecked(watchOn);
         m_scanner->setAutoWatchEnabled(watchOn);
-        m_scanner->watchFolders(m_db.libraryFolders());
+        if (watchOn) m_scanner->watchFolders(m_db.libraryFolders());
     }
-    connect(autoWatchChk, &QCheckBox::toggled, this, [this](bool on) {
-        QSettings s("Honeycomb", "Honeycomb");
-        s.setValue("library/autoWatch", on);
-        m_scanner->setAutoWatchEnabled(on);
-        if (on) m_scanner->watchFolders(m_db.libraryFolders());
-    });
-    connect(newPlBtn, &QPushButton::clicked, this, [this]() { onNewPlaylist(); });
-    connect(importM3uBtn, &QPushButton::clicked, this, &MainWindow::onImportM3U);
-    connect(inboxScanBtn, &QPushButton::clicked, this, &MainWindow::onScanFolderToInbox);
-
-    leftLayout->addLayout(colBtnRow);
-    leftLayout->addLayout(plBtnRow);
-    leftLayout->addLayout(folderBtnRow);
-    leftLayout->addWidget(rescanBtn);
-    leftLayout->addWidget(autoWatchChk);
 
     m_scanStatusLabel = new QLabel("0 tracks", m_leftPane);
     m_scanStatusLabel->setStyleSheet("color: #8c92a4; font-size: 11px;");
@@ -1889,18 +1842,14 @@ void MainWindow::setupUi() {
     connect(m_fwdBtn, &QPushButton::clicked, this, &MainWindow::navigateForward);
 
     // --- CONNECTIONS ---
-    connect(newColBtn, &QPushButton::clicked, this, &MainWindow::onNewCollection);
-    connect(addFolderBtn, &QPushButton::clicked, this, &MainWindow::openLibraryFoldersDialog);
-    connect(rescanBtn, &QPushButton::clicked, this, [this]() {
-        const QStringList folders = m_db.libraryFolders();
-        if (folders.isEmpty()) openLibraryFoldersDialog();
-        else m_scanner->startScan(folders);
-    });
     connect(m_editColBtn, &QPushButton::clicked, this, &MainWindow::onEditCurrentCollection);
 
     connect(m_sidebarList, &QListWidget::itemClicked, this, [this](QListWidgetItem* item) {
         const QString id = item->data(Qt::UserRole).toString();
-        if (id.isEmpty()) return;
+        if (id.isEmpty() || id == "__lib_root__" || id == "__col_root__" ||
+            id == "__smart_pl_root__" || id == "__pl_root__") {
+            return;
+        }
         if (id == "__now_playing__") {
             activateNowPlaying();
             return;
@@ -2004,19 +1953,83 @@ void MainWindow::setupUi() {
             QMenu menu(this);
             QAction* newColAct = menu.addAction("+ New Collection / Smart Playlist...");
             QAction* newFolderAct = menu.addAction("+ New Collection Folder...");
+            menu.addSeparator();
+            QAction* newPlAct = menu.addAction("+ New Playlist...");
+            QAction* impPlAct = menu.addAction("Import Playlist (M3U / M3U8 / PLS / XSPF)...");
+            menu.addSeparator();
+            QAction* foldersAct = menu.addAction("Manage Library Folders...");
+            QAction* toInboxAct = menu.addAction("Scan Folder to Inbox...");
+            QAction* rescanAct = menu.addAction("Rescan Library");
             QAction* chosen = menu.exec(m_sidebarList->viewport()->mapToGlobal(pos));
             if (chosen == newColAct) onNewCollection();
             else if (chosen == newFolderAct) onNewCollectionFolder();
+            else if (chosen == newPlAct) onNewPlaylist();
+            else if (chosen == impPlAct) onImportM3U();
+            else if (chosen == foldersAct) openLibraryFoldersDialog();
+            else if (chosen == toInboxAct) onScanFolderToInbox();
+            else if (chosen == rescanAct) {
+                const QStringList folders = m_db.libraryFolders();
+                if (folders.isEmpty()) openLibraryFoldersDialog();
+                else m_scanner->startScan(folders);
+            }
             return;
         }
         const QString id = item->data(Qt::UserRole).toString();
+        if (id == "__lib_root__" || id == "__folders__" || id == "all") {
+            QMenu menu(this);
+            QAction* foldersAct = menu.addAction("Manage Library Folders...");
+            QAction* addFolderAct = menu.addAction("Add Music Folder...");
+            QAction* toInboxAct = menu.addAction("Scan Folder to Inbox...");
+            menu.addSeparator();
+            QAction* rescanAct = menu.addAction("Rescan Library (Fast Incremental)");
+            QAction* deepAct = menu.addAction("Force Full Deep Rescan");
+            QAction* chosen = menu.exec(m_sidebarList->viewport()->mapToGlobal(pos));
+            if (chosen == foldersAct) openLibraryFoldersDialog();
+            else if (chosen == addFolderAct) onAddMusicFolder();
+            else if (chosen == toInboxAct) onScanFolderToInbox();
+            else if (chosen == rescanAct) {
+                const QStringList folders = m_db.libraryFolders();
+                if (folders.isEmpty()) openLibraryFoldersDialog();
+                else m_scanner->startScan(folders, false, false);
+            } else if (chosen == deepAct) {
+                const QStringList folders = m_db.libraryFolders();
+                if (!folders.isEmpty()) m_scanner->startScan(folders, false, true);
+            }
+            return;
+        }
+        if (id == "__inbox__") {
+            QMenu menu(this);
+            QAction* openAct = menu.addAction("Open Inbox");
+            QAction* scanInboxAct = menu.addAction("Scan Folder into Inbox...");
+            QAction* chosen = menu.exec(m_sidebarList->viewport()->mapToGlobal(pos));
+            if (chosen == openAct) activateInbox();
+            else if (chosen == scanInboxAct) onScanFolderToInbox();
+            return;
+        }
         if (id == "__col_root__") {
             QMenu menu(this);
-            QAction* newFolderAct = menu.addAction("+ New Collection Folder...");
             QAction* newColAct = menu.addAction("+ New Collection...");
+            QAction* newFolderAct = menu.addAction("+ New Collection Folder...");
             QAction* chosen = menu.exec(m_sidebarList->viewport()->mapToGlobal(pos));
             if (chosen == newFolderAct) onNewCollectionFolder();
             else if (chosen == newColAct) onNewCollection();
+            return;
+        }
+        if (id == "__smart_pl_root__") {
+            QMenu menu(this);
+            QAction* newSmartAct = menu.addAction("+ New Smart Playlist...");
+            if (menu.exec(m_sidebarList->viewport()->mapToGlobal(pos)) == newSmartAct) {
+                onNewCollection();
+            }
+            return;
+        }
+        if (id == "__pl_root__") {
+            QMenu menu(this);
+            QAction* newPlAct = menu.addAction("+ New Playlist...");
+            QAction* impPlAct = menu.addAction("Import Playlist (M3U / M3U8 / PLS / XSPF)...");
+            QAction* chosen = menu.exec(m_sidebarList->viewport()->mapToGlobal(pos));
+            if (chosen == newPlAct) onNewPlaylist();
+            else if (chosen == impPlAct) onImportM3U();
             return;
         }
         if (id.startsWith("__col_folder__:")) {
@@ -2067,12 +2080,23 @@ void MainWindow::setupUi() {
             QAction* renameAct = menu.addAction("Rename Playlist...");
             QAction* dedupAct = menu.addAction("Remove Duplicate Tracks");
             menu.addSeparator();
+            QAction* newPlAct = menu.addAction("+ New Playlist...");
+            QAction* impPlAct = menu.addAction("Import Playlist (M3U / M3U8 / PLS / XSPF)...");
+            menu.addSeparator();
             QAction* exportAct = menu.addAction("Export Playlist (M3U8 / PLS / XSPF)...");
             QAction* exportFilesAct = menu.addAction("Export Playlist + Audio Files...");
             menu.addSeparator();
             QAction* delAct = menu.addAction("Delete Playlist");
             QAction* chosen = menu.exec(m_sidebarList->viewport()->mapToGlobal(pos));
             if (!chosen) return;
+            if (chosen == newPlAct) {
+                onNewPlaylist();
+                return;
+            }
+            if (chosen == impPlAct) {
+                onImportM3U();
+                return;
+            }
             if (chosen == playAct) {
                 const auto tracks = m_db.queryPlaylistTracks(id);
                 if (!tracks.isEmpty()) playQueue(tracks, 0);
@@ -2724,18 +2748,22 @@ void MainWindow::loadCollectionsSidebar() {
     if (m_artistsView && m_artistsView->albumGrid()) m_artistsView->albumGrid()->setAvailablePlaylists(plPairs);
     if (m_trackTable) m_trackTable->setAvailablePlaylists(plPairs);
 
-    auto addHeader = [&](const QString& text) {
+    auto addHeader = [&](const QString& text, const QString& ctxId = QString()) {
         auto* h = new QListWidgetItem(text);
-        h->setFlags(Qt::NoItemFlags);
+        h->setFlags(ctxId.isEmpty() ? Qt::NoItemFlags : Qt::ItemIsEnabled);
         h->setForeground(QColor("#788096"));
         QFont f = h->font();
         f.setPointSize(8);
         f.setBold(true);
         h->setFont(f);
+        if (!ctxId.isEmpty()) {
+            h->setData(Qt::UserRole, ctxId);
+            h->setToolTip("Right-click for options");
+        }
         m_sidebarList->addItem(h);
     };
 
-    addHeader("LIBRARY");
+    addHeader("LIBRARY", "__lib_root__");
     {
         auto* npItem = new QListWidgetItem("  ▶ Now Playing");
         npItem->setData(Qt::UserRole, "__now_playing__");
@@ -2840,7 +2868,7 @@ void MainWindow::loadCollectionsSidebar() {
         }
     }
 
-    addHeader("SMART PLAYLISTS");
+    addHeader("SMART PLAYLISTS", "__smart_pl_root__");
     for (const auto& c : m_collections) {
         if (!c.isSystem && c.isSmartPlaylist) {
             const QIcon thumb = buildCollectionThumbnailIcon(c.iconPath);
@@ -2852,7 +2880,7 @@ void MainWindow::loadCollectionsSidebar() {
         }
     }
 
-    addHeader("PLAYLISTS");
+    addHeader("PLAYLISTS", "__pl_root__");
     for (const auto& pl : m_playlists) {
         auto* item = new QListWidgetItem(QString("  ♪ %1 (%2)").arg(pl.name).arg(pl.trackCount));
         item->setData(Qt::UserRole, pl.id);
@@ -5690,6 +5718,12 @@ void MainWindow::setupMenuBar() {
 
 void MainWindow::applyUiPreferences(const UiPreferences& prefs) {
     applyUiDensity(prefs.tableRowHeightPx);
+
+    if (m_scanner) {
+        const bool watchOn = QSettings("Honeycomb", "Honeycomb").value("library/autoWatch", true).toBool();
+        m_scanner->setAutoWatchEnabled(watchOn);
+        if (watchOn) m_scanner->watchFolders(m_db.libraryFolders());
+    }
 
     if (menuBar()) menuBar()->setVisible(prefs.showMenuBar);
     if (m_actShowMenuBar) {

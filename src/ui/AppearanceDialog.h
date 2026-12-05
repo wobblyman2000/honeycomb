@@ -46,6 +46,7 @@ private:
     QCheckBox* m_adaptiveTintCheck = nullptr;
     QCheckBox* m_autoTheaterCheck = nullptr;
     QSpinBox* m_autoTheaterSecSpin = nullptr;
+    QCheckBox* m_autoWatchCheck = nullptr;
 };
 
 } // namespace honeycomb

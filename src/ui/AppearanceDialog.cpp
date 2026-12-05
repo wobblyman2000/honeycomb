@@ -7,6 +7,7 @@
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QSettings>
 #include <QVBoxLayout>
 
 namespace honeycomb {
@@ -115,6 +116,10 @@ AppearanceDialog::AppearanceDialog(QWidget* parent)
     theaterRow->addStretch();
     styleForm->addRow("", theaterRow);
 
+    m_autoWatchCheck = new QCheckBox("Auto-watch library folders for new or changed audio files", this);
+    m_autoWatchCheck->setChecked(QSettings("Honeycomb", "Honeycomb").value("library/autoWatch", true).toBool());
+    styleForm->addRow("", m_autoWatchCheck);
+
     root->addWidget(styleGroup);
 
     // ── Buttons ────────────────────────────────────────────────────────────
@@ -163,10 +168,14 @@ AppearanceDialog::AppearanceDialog(QWidget* parent)
     connect(resetBtn, &QPushButton::clicked, this, [this]() {
         UiPreferences def;
         loadIntoWidgets(def);
+        if (m_autoWatchCheck) m_autoWatchCheck->setChecked(true);
         applyLive();
     });
 
     connect(buttons, &QDialogButtonBox::accepted, this, [this]() {
+        if (m_autoWatchCheck) {
+            QSettings("Honeycomb", "Honeycomb").setValue("library/autoWatch", m_autoWatchCheck->isChecked());
+        }
         const UiPreferences p = currentPreferences();
         ThemeManager::savePreferences(p);
         ThemeManager::applyPreferences(qApp, p);
