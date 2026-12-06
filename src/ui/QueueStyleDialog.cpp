@@ -127,6 +127,7 @@ QString QueueDisplayConfig::formatTemplate(const QString& tpl, const Track& t, i
     rep("%album%", t.album);
     rep("%track%", trackStr);
     rep("%disc%", discStr);
+    rep("%subtitle%", t.discSubtitle.trimmed());
     rep("%discsubtitle%", t.discSubtitle.trimmed());
     rep("%year%", yearStr);
     rep("%genre%", t.genre);
@@ -139,6 +140,10 @@ QString QueueDisplayConfig::formatTemplate(const QString& tpl, const Track& t, i
     rep("%loved%", lovedStr);
     rep("%playcount%", playCountStr);
     rep("%composer%", t.composer);
+    rep("%publisher%", t.publisher);
+    rep("%grouping%", t.grouping);
+    rep("%mood%", t.mood);
+    rep("%albumtype%", t.albumType);
     rep("%queueindex%", QString::number(queueIdx + 1));
 
     // Clean up empty parentheses or dangling separators when an optional tag is blank
@@ -386,35 +391,45 @@ QueueStyleDialog::QueueStyleDialog(const QueueDisplayConfig& current, QWidget* p
     tplLay->addWidget(chipLbl);
 
     const QStringList tokens = {
-        "%track%", "%title%", "%artist%", "%albumartist%", "%album%", "%year%",
-        "%disc%", "%discsubtitle%", "%duration%", "%format%", "%bitrate%",
-        "%samplerate%", "%rating%", "%genre%", "%bpm%", "%loved%", "%queueindex%"
+        "%track%", "%title%", "%artist%", "%albumartist%", "%album%", "%year%", "%disc%", "%subtitle%",
+        "%duration%", "%format%", "%bitrate%", "%samplerate%", "%rating%", "%genre%", "%bpm%", "%loved%",
+        "%composer%", "%publisher%", "%grouping%", "%mood%", "%albumtype%", "%playcount%", "%queueindex%"
     };
     auto* chipRow1 = new QHBoxLayout();
     auto* chipRow2 = new QHBoxLayout();
+    auto* chipRow3 = new QHBoxLayout();
     chipRow1->setSpacing(4);
     chipRow2->setSpacing(4);
+    chipRow3->setSpacing(4);
     for (int i = 0; i < tokens.size(); ++i) {
         const QString tok = tokens[i];
         auto* btn = new QPushButton(tok, this);
+        btn->setFocusPolicy(Qt::NoFocus);
         btn->setStyleSheet("QPushButton { padding: 2px 6px; font-size: 10px; font-family: monospace; border-radius: 4px; }");
         connect(btn, &QPushButton::clicked, this, [this, tok]() {
-            QLineEdit* target = m_lastFocusedEdit ? m_lastFocusedEdit : m_line1Edit;
+            QLineEdit* target = qobject_cast<QLineEdit*>(focusWidget());
+            if (target != m_line1Edit && target != m_line2Edit &&
+                target != m_line3Edit && target != m_rightEdit) {
+                target = m_lastFocusedEdit ? m_lastFocusedEdit : m_line1Edit;
+            }
             target->insert(tok);
             target->setFocus();
         });
-        if (i < 9) chipRow1->addWidget(btn);
-        else chipRow2->addWidget(btn);
+        if (i < 8) chipRow1->addWidget(btn);
+        else if (i < 16) chipRow2->addWidget(btn);
+        else chipRow3->addWidget(btn);
     }
     chipRow1->addStretch(1);
     chipRow2->addStretch(1);
+    chipRow3->addStretch(1);
     tplLay->addLayout(chipRow1);
     tplLay->addLayout(chipRow2);
+    tplLay->addLayout(chipRow3);
     root->addWidget(tplBox);
 
-    // Track last focused QLineEdit via cursorPositionChanged / textEdited
+    // Track focused QLineEdit reliably via FocusIn / MouseButtonPress eventFilter
     for (QLineEdit* ed : {m_line1Edit, m_line2Edit, m_line3Edit, m_rightEdit}) {
-        connect(ed, &QLineEdit::cursorPositionChanged, this, [this, ed]() { m_lastFocusedEdit = ed; });
+        ed->installEventFilter(this);
         connect(ed, &QLineEdit::textChanged, this, [this]() {
             if (!m_loading) { readFromWidgets(); refreshPreview(); emit configChangedLive(m_cfg); }
         });
@@ -776,6 +791,17 @@ void QueueStyleDialog::refreshPreview() {
         m_previewList->addItem(item);
     }
     m_previewList->doItemsLayout();
+}
+
+bool QueueStyleDialog::eventFilter(QObject* obj, QEvent* event) {
+    if (event->type() == QEvent::FocusIn || event->type() == QEvent::MouseButtonPress) {
+        if (auto* ed = qobject_cast<QLineEdit*>(obj)) {
+            if (ed == m_line1Edit || ed == m_line2Edit || ed == m_line3Edit || ed == m_rightEdit) {
+                m_lastFocusedEdit = ed;
+            }
+        }
+    }
+    return QDialog::eventFilter(obj, event);
 }
 
 } // namespace honeycomb

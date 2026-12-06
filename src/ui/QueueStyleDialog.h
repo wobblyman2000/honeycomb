@@ -76,6 +76,9 @@ public:
 signals:
     void configChangedLive(const QueueDisplayConfig& cfg);
 
+protected:
+    bool eventFilter(QObject* obj, QEvent* event) override;
+
 private:
     void loadIntoWidgets(const QueueDisplayConfig& c);
     void readFromWidgets();
