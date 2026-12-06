@@ -1,4 +1,5 @@
 #include "ui/NowPlayingPage.h"
+#include "ui/TheaterWindow.h"
 
 #include <QHBoxLayout>
 #include <QHeaderView>
@@ -45,13 +46,26 @@ NowPlayingPage::NowPlayingPage(Database* db, ArtCache* artCache, QWidget* parent
 
     auto* infoCol = new QVBoxLayout();
     infoCol->setSpacing(4);
+    m_logoLabel = new QLabel(heroBox);
+    m_logoLabel->setVisible(false);
+    m_logoLabel->setMaximumHeight(44);
+    m_logoLabel->setStyleSheet("border: none; background: transparent;");
+
     m_titleLabel = new QLabel("Not Playing", heroBox);
     m_titleLabel->setStyleSheet("font-size: 20px; font-weight: 700; border: none; background: transparent;");
     m_titleLabel->setWordWrap(true);
 
-    m_artistLabel = new QLabel("Select any album or track to begin listening", heroBox);
-    m_artistLabel->setStyleSheet("font-size: 14px; color: #f5a623; font-weight: 600; border: none; background: transparent;");
-    m_artistLabel->setWordWrap(true);
+    m_artistBtn = new QPushButton("Select any album or track to begin listening", heroBox);
+    m_artistBtn->setFlat(true);
+    m_artistBtn->setCursor(Qt::PointingHandCursor);
+    m_artistBtn->setStyleSheet(
+        "QPushButton { font-size: 14px; color: #f5a623; font-weight: 600; border: none; background: transparent; text-align: left; padding: 0; }"
+        "QPushButton:hover { text-decoration: underline; color: #ffd07a; }");
+    m_artistBtn->setToolTip("Click to open this artist in Artist View");
+    connect(m_artistBtn, &QPushButton::clicked, this, [this]() {
+        const QString a = m_artistBtn->property("artistName").toString();
+        if (!a.isEmpty()) emit openArtistRequested(a);
+    });
 
     m_albumLabel = new QLabel("", heroBox);
     m_albumLabel->setStyleSheet("font-size: 13px; color: #aeb5c7; border: none; background: transparent;");
@@ -72,15 +86,25 @@ NowPlayingPage::NowPlayingPage(Database* db, ArtCache* artCache, QWidget* parent
     ratingRow->addWidget(m_bookletBtn);
     ratingRow->addStretch();
 
+    // Clickable Band Members / Member Of strip
+    m_linksWidget = new QWidget(heroBox);
+    m_linksWidget->setStyleSheet("background: transparent; border: none;");
+    m_linksLayout = new QHBoxLayout(m_linksWidget);
+    m_linksLayout->setContentsMargins(0, 2, 0, 0);
+    m_linksLayout->setSpacing(5);
+    m_linksWidget->setVisible(false);
+
     m_queueSummaryLabel = new QLabel("Queue: 0 tracks", heroBox);
     m_queueSummaryLabel->setStyleSheet("font-size: 12px; color: #9aa0b0; border: none; background: transparent;");
 
+    infoCol->addWidget(m_logoLabel);
     infoCol->addWidget(m_titleLabel);
-    infoCol->addWidget(m_artistLabel);
+    infoCol->addWidget(m_artistBtn, 0, Qt::AlignLeft);
     infoCol->addWidget(m_albumLabel);
     infoCol->addWidget(m_techLabel);
     infoCol->addSpacing(4);
     infoCol->addLayout(ratingRow);
+    infoCol->addWidget(m_linksWidget);
     infoCol->addStretch();
     infoCol->addWidget(m_queueSummaryLabel);
     heroLayout->addLayout(infoCol, 1);
@@ -118,31 +142,26 @@ NowPlayingPage::NowPlayingPage(Database* db, ArtCache* artCache, QWidget* parent
     auto* remBtn = new QPushButton("Remove", leftPane);
     auto* shufBtn = new QPushButton("Shuffle Queue", leftPane);
     auto* savePlBtn = new QPushButton("Save as Playlist...", leftPane);
+    auto* styleBtn = new QPushButton("🎨 Style...", leftPane);
+    styleBtn->setToolTip("Customize Play Queue appearance (lines, tags, colors & artwork)");
     auto* clrBtn = new QPushButton("Clear", leftPane);
+    connect(styleBtn, &QPushButton::clicked, this, &NowPlayingPage::customizeQueueRequested);
     qTools->addWidget(upBtn);
     qTools->addWidget(downBtn);
     qTools->addWidget(remBtn);
     qTools->addStretch();
     qTools->addWidget(shufBtn);
     qTools->addWidget(savePlBtn);
+    qTools->addWidget(styleBtn);
     qTools->addWidget(clrBtn);
     leftLay->addLayout(qTools);
 
-    m_queueTable = new QTableWidget(leftPane);
-    m_queueTable->setColumnCount(5);
-    m_queueTable->setHorizontalHeaderLabels({"#", "Title", "Artist", "Album", "Time"});
-    m_queueTable->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
-    m_queueTable->horizontalHeader()->setStretchLastSection(false);
-    m_queueTable->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
-    m_queueTable->setColumnWidth(0, 38);
-    m_queueTable->setColumnWidth(2, 150);
-    m_queueTable->setColumnWidth(3, 150);
-    m_queueTable->setColumnWidth(4, 58);
-    m_queueTable->setSelectionBehavior(QAbstractItemView::SelectRows);
-    m_queueTable->setSelectionMode(QAbstractItemView::SingleSelection);
-    m_queueTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    m_queueTable->verticalHeader()->setVisible(false);
-    leftLay->addWidget(m_queueTable, 1);
+    m_queueStyle = QueueDisplayConfig::load();
+    m_queueList = new QListWidget(leftPane);
+    m_queueList->setMouseTracking(true);
+    m_queueDelegate = new QueueItemDelegate(&m_queueStyle, m_queueList);
+    m_queueList->setItemDelegate(m_queueDelegate);
+    leftLay->addWidget(m_queueList, 1);
 
     // Right: Synced Lyrics + Artist Bio
     auto* rightTabs = new QTabWidget(splitter);
@@ -225,19 +244,19 @@ NowPlayingPage::NowPlayingPage(Database* db, ArtCache* artCache, QWidget* parent
         if (r >= 0 && r < m_quickResults.size()) emit enqueueTrackRequested(m_quickResults[r]);
     });
 
-    connect(m_queueTable, &QTableWidget::cellDoubleClicked, this, [this](int row, int) {
-        emit playQueueIndexRequested(row);
+    connect(m_queueList, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem* item) {
+        emit playQueueIndexRequested(m_queueList->row(item));
     });
     connect(upBtn, &QPushButton::clicked, this, [this]() {
-        const int r = m_queueTable->currentRow();
+        const int r = m_queueList->currentRow();
         if (r > 0) emit moveQueueIndexRequested(r, r - 1);
     });
     connect(downBtn, &QPushButton::clicked, this, [this]() {
-        const int r = m_queueTable->currentRow();
-        if (r >= 0 && r + 1 < m_queueTable->rowCount()) emit moveQueueIndexRequested(r, r + 1);
+        const int r = m_queueList->currentRow();
+        if (r >= 0 && r + 1 < m_queueList->count()) emit moveQueueIndexRequested(r, r + 1);
     });
     connect(remBtn, &QPushButton::clicked, this, [this]() {
-        const int r = m_queueTable->currentRow();
+        const int r = m_queueList->currentRow();
         if (r >= 0) emit removeQueueIndexRequested(r);
     });
     connect(shufBtn, &QPushButton::clicked, this, &NowPlayingPage::shuffleQueueRequested);
@@ -247,7 +266,26 @@ NowPlayingPage::NowPlayingPage(Database* db, ArtCache* artCache, QWidget* parent
 
 void NowPlayingPage::updateNowPlaying(const Track& track) {
     m_titleLabel->setText(track.title.isEmpty() ? "Unknown Title" : track.title);
-    m_artistLabel->setText(track.artist.isEmpty() ? "Unknown Artist" : track.artist);
+    const QString primaryArtist = (!track.albumArtist.trimmed().isEmpty() &&
+                                   track.albumArtist.compare("Various Artists", Qt::CaseInsensitive) != 0)
+                                      ? track.albumArtist.split(';', Qt::SkipEmptyParts).value(0).trimmed()
+                                      : track.artist.split(';', Qt::SkipEmptyParts).value(0).trimmed();
+    m_artistBtn->setText(track.artist.isEmpty() ? "Unknown Artist" : track.artist);
+    m_artistBtn->setProperty("artistName", primaryArtist);
+
+    // Artist Logo (with automatic frosted-light contrast for dark transparent PNGs)
+    const QPixmap logo = TheaterWindow::prepareLogoForDarkBg(TheaterWindow::findArtistLogo(primaryArtist, track.path));
+    if (!logo.isNull()) {
+        m_logoLabel->setPixmap(logo.scaled(260, 42, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+        m_logoLabel->setVisible(true);
+    } else {
+        m_logoLabel->clear();
+        m_logoLabel->setVisible(false);
+    }
+
+    // Band Members / Member Of clickable pills
+    rebuildArtistLinks(primaryArtist);
+
     QString albText = track.year > 0 ? QString("%1 (%2)").arg(track.album).arg(track.year) : track.album;
     if (!track.discSubtitle.trimmed().isEmpty()) {
         albText += QString("  —  Disc %1: %2").arg(qMax(1, track.discNumber)).arg(track.discSubtitle.trimmed());
@@ -277,6 +315,52 @@ void NowPlayingPage::updateNowPlaying(const Track& track) {
     m_coverLabel->setText("No Cover");
 }
 
+void NowPlayingPage::rebuildArtistLinks(const QString& artistName) {
+    if (!m_linksWidget || !m_linksLayout) return;
+    while (QLayoutItem* it = m_linksLayout->takeAt(0)) {
+        if (QWidget* w = it->widget()) w->deleteLater();
+        delete it;
+    }
+    if (!m_db || artistName.isEmpty()) {
+        m_linksWidget->setVisible(false);
+        return;
+    }
+    const auto links = m_db->artistLinksFor(artistName);
+    if (links.isEmpty()) {
+        m_linksWidget->setVisible(false);
+        return;
+    }
+
+    const QString pillStyle =
+        "QPushButton { padding: 2px 8px; font-size: 11px; border-radius: 9px; "
+        "background: #23283a; color: #f4f6fc; border: 1px solid #f5a623; font-weight: 600; }"
+        "QPushButton:hover { background: #f5a623; color: #12141c; }";
+
+    auto* lbl = new QLabel(links.first().relation == "member_of" ? "Member of:" : "Members / Related:", m_linksWidget);
+    lbl->setStyleSheet("color: #f5a623; font-size: 11px; font-weight: 700; border: none; background: transparent;");
+    m_linksLayout->addWidget(lbl);
+
+    const int maxShow = qMin(6, links.size());
+    for (int i = 0; i < maxShow; ++i) {
+        const QString target = links[i].otherArtist;
+        auto* btn = new QPushButton(target, m_linksWidget);
+        btn->setCursor(Qt::PointingHandCursor);
+        btn->setStyleSheet(pillStyle);
+        btn->setToolTip(QString("Open %1 in Artist View").arg(target));
+        connect(btn, &QPushButton::clicked, this, [this, target]() {
+            emit openArtistRequested(target);
+        });
+        m_linksLayout->addWidget(btn);
+    }
+    m_linksLayout->addStretch(1);
+    m_linksWidget->setVisible(true);
+}
+
+void NowPlayingPage::setQueueStyle(const QueueDisplayConfig& cfg) {
+    m_queueStyle = cfg;
+    updateQueue(m_lastQueue, m_currentIndex);
+}
+
 void NowPlayingPage::syncRating(int halfStars) {
     m_ratingWidget->blockSignals(true);
     m_ratingWidget->setRating(halfStars);
@@ -284,9 +368,15 @@ void NowPlayingPage::syncRating(int halfStars) {
 }
 
 void NowPlayingPage::updateQueue(const QVector<Track>& queue, int currentIndex) {
+    m_lastQueue = queue;
     m_currentIndex = currentIndex;
-    m_queueTable->setRowCount(queue.size());
+    m_queueList->clear();
 
+    const bool showArt = m_queueStyle.showArtwork;
+    const int artPx = qBound(24, m_queueStyle.artworkSizePx, 56);
+    m_queueList->setIconSize(showArt ? QSize(artPx, artPx) : QSize(0, 0));
+
+    QHash<QString, QIcon> iconCache;
     int64_t totalMs = 0;
     int64_t remainingMs = 0;
     for (int i = 0; i < queue.size(); ++i) {
@@ -294,25 +384,31 @@ void NowPlayingPage::updateQueue(const QVector<Track>& queue, int currentIndex) 
         totalMs += t.durationMs;
         if (i >= currentIndex) remainingMs += t.durationMs;
 
-        auto* numItem = new QTableWidgetItem(i == currentIndex ? "▶" : QString::number(i + 1));
-        auto* titleItem = new QTableWidgetItem(t.title);
-        auto* artItem = new QTableWidgetItem(t.artist);
-        auto* albItem = new QTableWidgetItem(t.album);
-        auto* durItem = new QTableWidgetItem(formatDurationMs(t.durationMs));
+        const QString l1 = QueueDisplayConfig::formatTemplate(m_queueStyle.line1Template, t, i);
+        const QString l2 = QueueDisplayConfig::formatTemplate(m_queueStyle.line2Template, t, i);
+        const QString l3 = QueueDisplayConfig::formatTemplate(m_queueStyle.line3Template, t, i);
+        const QString rightTxt = QueueDisplayConfig::formatTemplate(m_queueStyle.rightTemplate, t, i);
 
-        if (i == currentIndex) {
-            QFont bf = titleItem->font();
-            bf.setBold(true);
-            for (auto* it : {numItem, titleItem, artItem, albItem, durItem}) {
-                it->setFont(bf);
-                it->setForeground(QColor("#f5a623"));
+        auto* item = new QListWidgetItem(l1);
+        item->setData(QueueLine1Role, l1);
+        item->setData(QueueLine2Role, l2);
+        item->setData(QueueLine3Role, l3);
+        item->setData(QueueRightRole, rightTxt);
+        item->setData(QueueIsPlayingRole, i == currentIndex);
+
+        if (showArt && m_artCache && !t.artHash.isEmpty()) {
+            auto it = iconCache.find(t.artHash);
+            if (it == iconCache.end()) {
+                QPixmap px = m_artCache->getFullArtwork(t.artHash, artPx);
+                it = iconCache.insert(t.artHash, px.isNull() ? QIcon() : QIcon(px));
             }
+            if (!it.value().isNull()) item->setIcon(it.value());
         }
-        m_queueTable->setItem(i, 0, numItem);
-        m_queueTable->setItem(i, 1, titleItem);
-        m_queueTable->setItem(i, 2, artItem);
-        m_queueTable->setItem(i, 3, albItem);
-        m_queueTable->setItem(i, 4, durItem);
+        m_queueList->addItem(item);
+    }
+    m_queueList->doItemsLayout();
+    if (currentIndex >= 0 && currentIndex < m_queueList->count()) {
+        m_queueList->scrollToItem(m_queueList->item(currentIndex));
     }
 
     m_queueSummaryLabel->setText(

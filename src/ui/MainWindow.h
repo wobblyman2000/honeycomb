@@ -109,6 +109,7 @@ private:
     void openIncompleteAlbumsDialog();
     void syncRatingsToAudioFiles();
     void openQueueStyleDialog();
+    void openArtistInArtistView(const QString& artistName);
 
     void openAlbumDrawer(const Album& album);
     void closeAlbumDrawer();
@@ -421,6 +422,7 @@ private:
     WaveformWidget* m_waveform = nullptr;
     SpectrumWidget* m_spectrum = nullptr;
     QPushButton* m_autoDjBtn = nullptr;
+    QLineEdit* m_queueFilterEdit = nullptr;
     QListWidget* m_queueList = nullptr;
     QueueDisplayConfig m_queueStyle;
     QueueItemDelegate* m_queueDelegate = nullptr;

@@ -46,7 +46,7 @@ public:
     void updateTrackRating(int64_t trackId, int rating);
     void updateTrackLoved(int64_t trackId, bool loved);
     void setAvailablePlaylists(const QVector<QPair<QString, QString>>& playlists) { m_playlists = playlists; }
-    void setActiveStaticPlaylistId(const QString& playlistId) { m_activePlaylistId = playlistId; }
+    void setActiveStaticPlaylistId(const QString& playlistId);
     void setInboxMode(bool inbox) { m_inboxMode = inbox; }
     QStringList selectedTrackPaths() const;
 
@@ -81,6 +81,9 @@ signals:
 protected:
     void contextMenuEvent(QContextMenuEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
+    void dragEnterEvent(QDragEnterEvent* event) override;
+    void dragMoveEvent(QDragMoveEvent* event) override;
+    void dropEvent(QDropEvent* event) override;
 
 private:
     void applyDefaultColumns();

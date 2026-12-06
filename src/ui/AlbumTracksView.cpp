@@ -6,6 +6,7 @@
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QMenu>
+#include <QSettings>
 #include <QUrl>
 #include <QVBoxLayout>
 
@@ -24,6 +25,8 @@ QString formatMs(int64_t ms) {
 
 AlbumTracksView::AlbumTracksView(ArtCache* artCache, QWidget* parent)
     : QWidget(parent), m_artCache(artCache) {
+    m_headerArtSize = qBound(100, QSettings("Honeycomb", "Honeycomb").value("albumTracks/artSize", 160).toInt(), 280);
+
     auto* root = new QVBoxLayout(this);
     root->setContentsMargins(0, 0, 0, 0);
 
@@ -34,6 +37,7 @@ AlbumTracksView::AlbumTracksView(ArtCache* artCache, QWidget* parent)
     m_albumList->setIconSize(QSize(56, 56));
     m_albumList->setSpacing(2);
     m_albumList->setMinimumWidth(260);
+    m_albumList->setContextMenuPolicy(Qt::CustomContextMenu);
     m_splitter->addWidget(m_albumList);
 
     auto* rightPane = new QWidget(m_splitter);
@@ -43,7 +47,7 @@ AlbumTracksView::AlbumTracksView(ArtCache* artCache, QWidget* parent)
 
     auto* headerRow = new QHBoxLayout();
     m_headerArt = new QLabel(rightPane);
-    m_headerArt->setFixedSize(110, 110);
+    m_headerArt->setFixedSize(m_headerArtSize, m_headerArtSize);
     m_headerArt->setScaledContents(true);
 
     auto* headerText = new QVBoxLayout();
@@ -56,9 +60,25 @@ AlbumTracksView::AlbumTracksView(ArtCache* artCache, QWidget* parent)
     m_headerSub = new QLabel("", rightPane);
     m_headerSub->setStyleSheet("color: #9aa0b0;");
 
+    auto* zoomRow = new QHBoxLayout();
+    zoomRow->setSpacing(6);
+    auto* zoomLbl = new QLabel("Cover Size:", rightPane);
+    zoomLbl->setStyleSheet("color: #8c92a4; font-size: 11px;");
+    m_coverSlider = new QSlider(Qt::Horizontal, rightPane);
+    m_coverSlider->setRange(100, 280);
+    m_coverSlider->setValue(m_headerArtSize);
+    m_coverSlider->setFixedWidth(120);
+    m_coverSlider->setToolTip("Resize album cover art in Album & Tracks view");
+    connect(m_coverSlider, &QSlider::valueChanged, this, &AlbumTracksView::updateHeaderArtSize);
+    zoomRow->addWidget(zoomLbl);
+    zoomRow->addWidget(m_coverSlider);
+    zoomRow->addStretch(1);
+
     headerText->addStretch();
     headerText->addWidget(m_headerTitle);
     headerText->addWidget(m_headerSub);
+    headerText->addSpacing(6);
+    headerText->addLayout(zoomRow);
     headerText->addStretch();
 
     headerRow->addWidget(m_headerArt);
@@ -89,6 +109,84 @@ AlbumTracksView::AlbumTracksView(ArtCache* artCache, QWidget* parent)
     connect(m_albumList, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem*) {
         if (!m_currentAlbumTracks.isEmpty()) {
             emit trackActivated(m_currentAlbumTracks, 0);
+        }
+    });
+    connect(m_albumList, &QWidget::customContextMenuRequested, this, [this](const QPoint& pos) {
+        QListWidgetItem* item = m_albumList->itemAt(pos);
+        if (!item) return;
+        const int row = m_albumList->row(item);
+        if (row < 0 || row >= m_albums.size()) return;
+        const Album alb = m_albums[row];
+
+        QMenu menu(this);
+        QAction* playAct = menu.addAction("▶ Play Album");
+        QAction* nextAct = menu.addAction("Play Next");
+        QAction* queueAct = menu.addAction("Add to Queue");
+        menu.addSeparator();
+        QAction* editAct = menu.addAction("Edit Album Tags...");
+
+        QMenu* typeMenu = menu.addMenu("Set Album Type");
+        QVector<QPair<QAction*, QString>> typeActs;
+        for (const char* rawTp : {"Studio", "Live", "EP", "Single", "Compilation", "Box Set", "Soundtrack", "Bootleg"}) {
+            const QString tp = QString::fromLatin1(rawTp);
+            QAction* a = typeMenu->addAction(tp);
+            a->setCheckable(true);
+            a->setChecked(alb.albumType.compare(tp, Qt::CaseInsensitive) == 0);
+            typeActs.append({a, tp});
+        }
+        typeMenu->addSeparator();
+        QAction* clearTypeAct = typeMenu->addAction("Clear Album Type");
+
+        QMenu* toolsMenu = menu.addMenu("Tools");
+        QAction* pickLocalAct = toolsMenu->addAction("Pick Cover from Album Folder...");
+        QAction* searchArtAct = toolsMenu->addAction("Search Cover Art Online...");
+        toolsMenu->addSeparator();
+        QAction* rgAct = toolsMenu->addAction("Analyze Volume (ReplayGain)...");
+        QAction* drAct = toolsMenu->addAction("Analyze Dynamic Range & Loudness (LUFS / DR)...");
+        QAction* verifyAct = toolsMenu->addAction("Verify Audio File Integrity (FLAC / ffmpeg)...");
+        QAction* copyAct = toolsMenu->addAction("Copy Album to Folder...");
+
+        QAction* openDirAct = !alb.firstTrackPath.isEmpty() ? menu.addAction("Open Folder in File Manager") : nullptr;
+        QAction* findArtistAct = (!alb.albumArtist.isEmpty() && alb.albumArtist != "Various Artists")
+                                     ? menu.addAction(QString("Find Artist: %1").arg(alb.albumArtist))
+                                     : nullptr;
+
+        QAction* chosen = menu.exec(m_albumList->viewport()->mapToGlobal(pos));
+        if (!chosen) return;
+        if (chosen == playAct) {
+            m_albumList->setCurrentRow(row);
+            if (!m_currentAlbumTracks.isEmpty()) emit trackActivated(m_currentAlbumTracks, 0);
+        } else if (chosen == nextAct) {
+            emit albumPlayNextRequested(alb);
+        } else if (chosen == queueAct) {
+            emit albumQueueRequested(alb);
+        } else if (chosen == editAct) {
+            emit editAlbumTagsRequested(alb);
+        } else if (chosen == clearTypeAct) {
+            emit albumTypeChangeRequested(alb, QString());
+        } else if (chosen == pickLocalAct) {
+            emit pickLocalCoverArtRequested(alb);
+        } else if (chosen == searchArtAct) {
+            emit searchCoverArtRequested(alb);
+        } else if (chosen == rgAct) {
+            emit analyzeReplayGainAlbumRequested(alb);
+        } else if (chosen == drAct) {
+            emit analyzeDynamicRangeAlbumRequested(alb);
+        } else if (chosen == verifyAct) {
+            emit verifyIntegrityAlbumRequested(alb);
+        } else if (chosen == copyAct) {
+            emit copyAlbumToFolderRequested(alb);
+        } else if (openDirAct && chosen == openDirAct) {
+            QDesktopServices::openUrl(QUrl::fromLocalFile(QFileInfo(alb.firstTrackPath).absolutePath()));
+        } else if (findArtistAct && chosen == findArtistAct) {
+            emit findArtistRequested(alb.albumArtist);
+        } else {
+            for (const auto& pair : typeActs) {
+                if (chosen == pair.first) {
+                    emit albumTypeChangeRequested(alb, pair.second);
+                    break;
+                }
+            }
         }
     });
 
@@ -171,11 +269,23 @@ void AlbumTracksView::setData(const QVector<Album>& albums, const QVector<Track>
     }
 }
 
+void AlbumTracksView::updateHeaderArtSize(int px) {
+    m_headerArtSize = qBound(100, px, 280);
+    QSettings("Honeycomb", "Honeycomb").setValue("albumTracks/artSize", m_headerArtSize);
+    if (m_headerArt) {
+        m_headerArt->setFixedSize(m_headerArtSize, m_headerArtSize);
+        const int r = m_albumList ? m_albumList->currentRow() : -1;
+        if (r >= 0 && r < m_albums.size() && m_artCache) {
+            m_headerArt->setPixmap(m_artCache->getFullArtwork(m_albums[r].artHash, m_headerArtSize));
+        }
+    }
+}
+
 void AlbumTracksView::showTracksForAlbum(int albumRow) {
     if (albumRow < 0 || albumRow >= m_albums.size()) return;
     const Album& a = m_albums[albumRow];
 
-    m_headerArt->setPixmap(m_artCache->getFullArtwork(a.artHash, 110));
+    m_headerArt->setPixmap(m_artCache->getFullArtwork(a.artHash, m_headerArtSize));
     m_headerTitle->setText(a.album);
     const QString yearStr = a.year > 0 ? QString::number(a.year) : "";
     const QString discStr = a.discCount > 1 ? QString("  •  %1 discs").arg(a.discCount) : "";

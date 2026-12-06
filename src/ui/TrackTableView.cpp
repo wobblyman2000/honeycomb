@@ -1,6 +1,9 @@
 #include "TrackTableView.h"
 
 #include <QContextMenuEvent>
+#include <QDragEnterEvent>
+#include <QDragMoveEvent>
+#include <QDropEvent>
 #include <QDateTime>
 #include <QDesktopServices>
 #include <QFileInfo>
@@ -541,6 +544,46 @@ QStringList TrackTableView::selectedTrackPaths() const {
         }
     }
     return paths;
+}
+
+void TrackTableView::setActiveStaticPlaylistId(const QString& playlistId) {
+    m_activePlaylistId = playlistId;
+    const bool allowReorder = !m_activePlaylistId.isEmpty();
+    setAcceptDrops(allowReorder);
+    viewport()->setAcceptDrops(allowReorder);
+    setDropIndicatorShown(allowReorder);
+    setDragDropMode(allowReorder ? QAbstractItemView::DragDrop : QAbstractItemView::DragOnly);
+}
+
+void TrackTableView::dragEnterEvent(QDragEnterEvent* event) {
+    if (!m_activePlaylistId.isEmpty() && event->source() == this) {
+        event->acceptProposedAction();
+        return;
+    }
+    QTableView::dragEnterEvent(event);
+}
+
+void TrackTableView::dragMoveEvent(QDragMoveEvent* event) {
+    if (!m_activePlaylistId.isEmpty() && event->source() == this) {
+        event->acceptProposedAction();
+        return;
+    }
+    QTableView::dragMoveEvent(event);
+}
+
+void TrackTableView::dropEvent(QDropEvent* event) {
+    if (!m_activePlaylistId.isEmpty() && event->source() == this) {
+        const int fromRow = currentIndex().row();
+        const QModelIndex dropIdx = indexAt(event->position().toPoint());
+        const int total = m_model ? m_model->tracks().size() : 0;
+        const int toRow = dropIdx.isValid() ? dropIdx.row() : qMax(0, total - 1);
+        if (fromRow >= 0 && fromRow < total && toRow >= 0 && toRow < total && fromRow != toRow) {
+            emit movePlaylistTrackRequested(m_activePlaylistId, fromRow, toRow);
+            event->acceptProposedAction();
+            return;
+        }
+    }
+    QTableView::dropEvent(event);
 }
 
 } // namespace honeycomb

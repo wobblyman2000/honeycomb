@@ -885,6 +885,8 @@ void MainWindow::setupUi() {
         for (const Track& t : m_queue) paths.append(t.path);
         onNewPlaylist(paths);
     });
+    connect(m_nowPlayingPage, &NowPlayingPage::customizeQueueRequested, this, &MainWindow::openQueueStyleDialog);
+    connect(m_nowPlayingPage, &NowPlayingPage::openArtistRequested, this, &MainWindow::openArtistInArtistView);
     connect(m_nowPlayingPage, &NowPlayingPage::ratingChangedRequested, this, [this](int rating) {
         if (m_queueIndex >= 0 && m_queueIndex < m_queue.size()) {
             Track& cur = m_queue[m_queueIndex];
@@ -1088,7 +1090,13 @@ void MainWindow::setupUi() {
     m_npTitleLabel->setStyleSheet("font-size: 15px; font-weight: 700;");
     m_npTitleLabel->setWordWrap(true);
     m_npArtistLabel = new QLabel("", m_rightPane);
-    m_npArtistLabel->setStyleSheet("color: #c4c8d4;");
+    m_npArtistLabel->setTextFormat(Qt::RichText);
+    m_npArtistLabel->setTextInteractionFlags(Qt::LinksAccessibleByMouse);
+    m_npArtistLabel->setToolTip("Click artist name to open in Artist View");
+    m_npArtistLabel->setStyleSheet("color: #f5a623;");
+    connect(m_npArtistLabel, &QLabel::linkActivated, this, [this](const QString& artistName) {
+        if (!artistName.isEmpty()) openArtistInArtistView(artistName);
+    });
     m_npAlbumLabel = new QLabel("", m_rightPane);
     m_npAlbumLabel->setStyleSheet("color: #8c92a4; font-size: 12px;");
     m_npAlbumLabel->setWordWrap(true);
@@ -1203,18 +1211,18 @@ void MainWindow::setupUi() {
     qHeaderRow->addWidget(clearQBtn);
     queueTabLayout->addLayout(qHeaderRow);
 
-    auto* queueFilterEdit = new QLineEdit(queueTab);
-    queueFilterEdit->setPlaceholderText("Filter queue...");
-    queueFilterEdit->setClearButtonEnabled(true);
-    queueFilterEdit->setStyleSheet("font-size: 12px; padding: 3px 6px;");
-    queueTabLayout->addWidget(queueFilterEdit);
+    m_queueFilterEdit = new QLineEdit(queueTab);
+    m_queueFilterEdit->setPlaceholderText("Filter queue...");
+    m_queueFilterEdit->setClearButtonEnabled(true);
+    m_queueFilterEdit->setStyleSheet("font-size: 12px; padding: 3px 6px;");
+    queueTabLayout->addWidget(m_queueFilterEdit);
 
     m_queueStyle = QueueDisplayConfig::load();
     m_queueList = new QListWidget(queueTab);
     m_queueList->setMouseTracking(true);
     m_queueDelegate = new QueueItemDelegate(&m_queueStyle, m_queueList);
     m_queueList->setItemDelegate(m_queueDelegate);
-    connect(queueFilterEdit, &QLineEdit::textChanged, this, [this](const QString& q) {
+    connect(m_queueFilterEdit, &QLineEdit::textChanged, this, [this](const QString& q) {
         const QString needle = q.trimmed();
         for (int i = 0; i < m_queueList->count(); ++i) {
             if (auto* item = m_queueList->item(i)) {
@@ -2486,6 +2494,71 @@ void MainWindow::setupUi() {
     wireAlbumGrid(m_albumGrid);
     if (m_artistsView && m_artistsView->albumGrid()) {
         wireAlbumGrid(m_artistsView->albumGrid());
+    }
+    if (m_albumTracks) {
+        connect(m_albumTracks, &AlbumTracksView::albumPlayNextRequested, this, [this, activeColForGrid](const Album& alb) {
+            if (!m_viewingInbox && m_activeCollectionId.isEmpty()) return;
+            playNextTracks(queryTracksForAlbum(activeColForGrid(), alb));
+        });
+        connect(m_albumTracks, &AlbumTracksView::albumQueueRequested, this, [this, activeColForGrid](const Album& alb) {
+            if (!m_viewingInbox && m_activeCollectionId.isEmpty()) return;
+            for (const auto& t : queryTracksForAlbum(activeColForGrid(), alb)) enqueueTrack(t);
+        });
+        connect(m_albumTracks, &AlbumTracksView::editAlbumTagsRequested, this, [this, activeColForGrid](const Album& alb) {
+            if (!m_viewingInbox && m_activeCollectionId.isEmpty()) return;
+            openTagEditor(queryTracksForAlbum(activeColForGrid(), alb));
+        });
+        connect(m_albumTracks, &AlbumTracksView::albumTypeChangeRequested, this, [this, activeColForGrid](const Album& alb, const QString& albumType) {
+            if (!alb.folderPath.isEmpty()) {
+                if (!m_viewingInbox && m_activeCollectionId.isEmpty()) return;
+                QVector<Track> tracks = queryTracksForAlbum(activeColForGrid(), alb);
+                for (Track& t : tracks) t.albumType = albumType;
+                m_db.upsertTracks(tracks, m_viewingInbox);
+                refreshCurrentView(true);
+            } else if (m_db.setAlbumType(alb.album, alb.albumArtist, alb.isCompilation, albumType)) {
+                refreshCurrentView(true);
+            }
+        });
+        connect(m_albumTracks, &AlbumTracksView::pickLocalCoverArtRequested, this, [this, activeColForGrid](const Album& alb) {
+            if (!m_viewingInbox && m_activeCollectionId.isEmpty()) return;
+            QVector<Track> tracks = queryTracksForAlbum(activeColForGrid(), alb);
+            const QString samplePath = !tracks.isEmpty() ? tracks.first().path : alb.firstTrackPath;
+            const QString imgPath = pickCoverFromAlbumFolder(samplePath, this);
+            if (imgPath.isEmpty()) return;
+            QFile f(imgPath);
+            if (!f.open(QIODevice::ReadOnly)) return;
+            const QByteArray bytes = f.readAll();
+            const QString ext = QFileInfo(imgPath).suffix().toLower();
+            const QString mime = (ext == "png") ? "image/png" : "image/jpeg";
+            const QString newHash = saveArtBytesToCache(bytes, m_artCacheDir);
+            if (newHash.isEmpty()) return;
+            for (Track& t : tracks) {
+                t.artHash = newHash;
+                writeEmbeddedCoverArt(t.path, false, bytes, mime);
+            }
+            if (!tracks.isEmpty()) m_db.updateTracksTags(tracks);
+            refreshCurrentView(false);
+        });
+        connect(m_albumTracks, &AlbumTracksView::searchCoverArtRequested, this, &MainWindow::openCoverArtSearch);
+        connect(m_albumTracks, &AlbumTracksView::analyzeReplayGainAlbumRequested, this, [this, activeColForGrid](const Album& alb) {
+            if (!m_viewingInbox && m_activeCollectionId.isEmpty()) return;
+            openReplayGainScanner(queryTracksForAlbum(activeColForGrid(), alb));
+        });
+        connect(m_albumTracks, &AlbumTracksView::analyzeDynamicRangeAlbumRequested, this, [this, activeColForGrid](const Album& alb) {
+            if (!m_viewingInbox && m_activeCollectionId.isEmpty()) return;
+            const auto tracks = queryTracksForAlbum(activeColForGrid(), alb);
+            if (!tracks.isEmpty()) { DynamicRangeDialog dlg(tracks, this); dlg.exec(); }
+        });
+        connect(m_albumTracks, &AlbumTracksView::verifyIntegrityAlbumRequested, this, [this, activeColForGrid](const Album& alb) {
+            if (!m_viewingInbox && m_activeCollectionId.isEmpty()) return;
+            const auto tracks = queryTracksForAlbum(activeColForGrid(), alb);
+            if (!tracks.isEmpty()) openAudioIntegrityDialog(tracks);
+        });
+        connect(m_albumTracks, &AlbumTracksView::copyAlbumToFolderRequested, this, [this, activeColForGrid](const Album& alb) {
+            if (!m_viewingInbox && m_activeCollectionId.isEmpty()) return;
+            const auto tracks = queryTracksForAlbum(activeColForGrid(), alb);
+            if (!tracks.isEmpty()) copyTracksToFolder(tracks);
+        });
     }
 
     // Drawer controls
@@ -4503,7 +4576,14 @@ void MainWindow::updateNowPlayingPanel(const Track& t) {
         }
     }
     m_npTitleLabel->setText(t.title);
-    m_npArtistLabel->setText(t.artist);
+    {
+        const QString targetArtist = (!t.albumArtist.trimmed().isEmpty() &&
+                                      t.albumArtist.compare("Various Artists", Qt::CaseInsensitive) != 0)
+                                         ? t.albumArtist.split(';', Qt::SkipEmptyParts).value(0).trimmed()
+                                         : t.artist.split(';', Qt::SkipEmptyParts).value(0).trimmed();
+        m_npArtistLabel->setText(QString("<a href=\"%1\" style=\"color:#f5a623; text-decoration:none;\">%2</a>")
+                                     .arg(targetArtist.toHtmlEscaped(), t.artist.toHtmlEscaped()));
+    }
     const QString discSub = !t.discSubtitle.trimmed().isEmpty()
                                 ? t.discSubtitle.trimmed()
                                 : readDiscSubtitleFromFile(t.path);
@@ -4801,6 +4881,14 @@ void MainWindow::refreshQueueWidget() {
         m_queueList->addItem(item);
     }
     m_queueList->doItemsLayout();
+    if (m_queueFilterEdit && !m_queueFilterEdit->text().trimmed().isEmpty()) {
+        const QString needle = m_queueFilterEdit->text().trimmed();
+        for (int i = 0; i < m_queueList->count(); ++i) {
+            if (auto* it = m_queueList->item(i)) {
+                it->setHidden(!it->text().contains(needle, Qt::CaseInsensitive));
+            }
+        }
+    }
     if (m_queueIndex >= 0 && m_queueIndex < m_queueList->count()) {
         m_queueList->scrollToItem(m_queueList->item(m_queueIndex));
     }
@@ -8556,11 +8644,41 @@ void MainWindow::openQueueStyleDialog() {
     connect(&dlg, &QueueStyleDialog::configChangedLive, this, [this](const QueueDisplayConfig& cfg) {
         m_queueStyle = cfg;
         refreshQueueWidget();
+        if (m_nowPlayingPage) m_nowPlayingPage->setQueueStyle(cfg);
     });
     if (dlg.exec() == QDialog::Accepted) {
         m_queueStyle = dlg.config();
         refreshQueueWidget();
+        if (m_nowPlayingPage) m_nowPlayingPage->setQueueStyle(m_queueStyle);
     }
+}
+
+void MainWindow::openArtistInArtistView(const QString& artistName) {
+    const QString clean = artistName.trimmed();
+    if (clean.isEmpty() || !m_artistsView) return;
+
+    m_viewingInbox = false;
+    if (m_inboxBar) m_inboxBar->setVisible(false);
+    m_activePlaylistId.clear();
+    if (m_activeCollectionId.isEmpty() && !m_collections.isEmpty()) {
+        m_activeCollectionId = m_collections.first().id;
+    }
+    if (m_searchEdit && !m_searchEdit->text().isEmpty()) {
+        m_searchEdit->blockSignals(true);
+        m_searchEdit->clear();
+        m_searchEdit->blockSignals(false);
+    }
+    if (m_viewModeCombo) {
+        const int idx = m_viewModeCombo->findData(static_cast<int>(ViewMode::Artists));
+        if (idx >= 0) {
+            m_viewModeCombo->blockSignals(true);
+            m_viewModeCombo->setCurrentIndex(idx);
+            m_viewModeCombo->blockSignals(false);
+        }
+    }
+    closeAlbumDrawer();
+    refreshCurrentView(false);
+    m_artistsView->jumpToArtist(clean);
 }
 
 } // namespace honeycomb
