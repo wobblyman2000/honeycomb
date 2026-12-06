@@ -1185,6 +1185,11 @@ void MainWindow::setupUi() {
     m_queueUndoBtn->setToolTip("Undo last Queue change (Ctrl+Shift+Z)");
     connect(m_queueUndoBtn, &QPushButton::clicked, this, &MainWindow::undoQueueChange);
 
+    auto* styleQBtn = new QPushButton("🎨", queueTab);
+    styleQBtn->setFixedWidth(28);
+    styleQBtn->setToolTip("Customize Play Queue appearance (lines, tags, colors & artwork)");
+    connect(styleQBtn, &QPushButton::clicked, this, &MainWindow::openQueueStyleDialog);
+
     auto* clearQBtn = new QPushButton("Clear", queueTab);
     clearQBtn->setFlat(true);
     qHeaderRow->addWidget(m_autoDjBtn);
@@ -1194,6 +1199,7 @@ void MainWindow::setupUi() {
     qHeaderRow->addWidget(shuffleQBtn);
     qHeaderRow->addWidget(saveQBtn);
     qHeaderRow->addWidget(trimQBtn);
+    qHeaderRow->addWidget(styleQBtn);
     qHeaderRow->addWidget(clearQBtn);
     queueTabLayout->addLayout(qHeaderRow);
 
@@ -1203,7 +1209,11 @@ void MainWindow::setupUi() {
     queueFilterEdit->setStyleSheet("font-size: 12px; padding: 3px 6px;");
     queueTabLayout->addWidget(queueFilterEdit);
 
+    m_queueStyle = QueueDisplayConfig::load();
     m_queueList = new QListWidget(queueTab);
+    m_queueList->setMouseTracking(true);
+    m_queueDelegate = new QueueItemDelegate(&m_queueStyle, m_queueList);
+    m_queueList->setItemDelegate(m_queueDelegate);
     connect(queueFilterEdit, &QLineEdit::textChanged, this, [this](const QString& q) {
         const QString needle = q.trimmed();
         for (int i = 0; i < m_queueList->count(); ++i) {
@@ -2639,7 +2649,14 @@ void MainWindow::setupUi() {
     });
     connect(m_queueList, &QListWidget::customContextMenuRequested, this, [this](const QPoint& pos) {
         const int row = m_queueList->row(m_queueList->itemAt(pos));
-        if (row < 0 || row >= m_queue.size()) return;
+        if (row < 0 || row >= m_queue.size()) {
+            QMenu menu(this);
+            QAction* styleAct = menu.addAction("🎨 Customize Queue Appearance...");
+            if (menu.exec(m_queueList->viewport()->mapToGlobal(pos)) == styleAct) {
+                openQueueStyleDialog();
+            }
+            return;
+        }
         const Track t = m_queue[row];
 
         QMenu menu(this);
@@ -2651,6 +2668,8 @@ void MainWindow::setupUi() {
                                      : nullptr;
         QAction* findArtistAct = !t.artist.isEmpty() ? menu.addAction(QString("Find Artist: %1").arg(t.artist)) : nullptr;
         QAction* findTrackAct = !t.title.isEmpty() ? menu.addAction(QString("Find Track: %1").arg(t.title)) : nullptr;
+        menu.addSeparator();
+        QAction* styleAct = menu.addAction("🎨 Customize Queue Appearance...");
 
         QAction* chosen = menu.exec(m_queueList->viewport()->mapToGlobal(pos));
         if (chosen == playAct) {
@@ -2675,6 +2694,8 @@ void MainWindow::setupUi() {
             findArtist(t.artist);
         } else if (findTrackAct && chosen == findTrackAct) {
             findTrack(t.title);
+        } else if (chosen == styleAct) {
+            openQueueStyleDialog();
         }
     });
     connect(clearQBtn, &QPushButton::clicked, this, [this]() {
@@ -4733,46 +4754,53 @@ void MainWindow::exitMiniPlayer() {
 
 void MainWindow::refreshQueueWidget() {
     m_queueList->clear();
-    m_queueList->setIconSize(m_showQueueArtwork ? QSize(34, 34) : QSize(0, 0));
+    const bool showArt = m_queueStyle.showArtwork;
+    const int artPx = qBound(24, m_queueStyle.artworkSizePx, 56);
+    m_queueList->setIconSize(showArt ? QSize(artPx, artPx) : QSize(0, 0));
 
     QHash<QString, QIcon> iconCache;
     qint64 queuedMs = 0;
     for (int i = 0; i < m_queue.size(); ++i) {
         const Track& t = m_queue[i];
         queuedMs += t.durationMs;
-        const QString prefix = (i == m_queueIndex) ? "▶ " : "";
-        QString numStr;
-        if (t.trackNumber > 0) {
-            numStr = (t.discNumber > 1)
-                ? QString("%1-%2. ").arg(t.discNumber).arg(t.trackNumber, 2, 10, QChar('0'))
-                : QString("%1. ").arg(t.trackNumber, 2, 10, QChar('0'));
-        } else {
-            numStr = QString("%1. ").arg(i + 1, 2, 10, QChar('0'));
-        }
-        auto* item = new QListWidgetItem(prefix + numStr + t.title + " — " + t.artist);
+
+        const QString l1 = QueueDisplayConfig::formatTemplate(m_queueStyle.line1Template, t, i);
+        const QString l2 = QueueDisplayConfig::formatTemplate(m_queueStyle.line2Template, t, i);
+        const QString l3 = QueueDisplayConfig::formatTemplate(m_queueStyle.line3Template, t, i);
+        const QString rightTxt = QueueDisplayConfig::formatTemplate(m_queueStyle.rightTemplate, t, i);
+
+        // DisplayRole holds combined searchable text for live queue filtering
+        const QString searchBlob = QString("%1 %2 %3 %4 %5").arg(l1, l2, l3, t.title, t.artist);
+        auto* item = new QListWidgetItem(searchBlob);
+        item->setData(QueueLine1Role, l1);
+        item->setData(QueueLine2Role, l2);
+        item->setData(QueueLine3Role, l3);
+        item->setData(QueueRightRole, rightTxt);
+        item->setData(QueueIsPlayingRole, i == m_queueIndex);
+
         QString tip = QString("%1 — %2\n%3").arg(t.artist, t.title, t.album);
+        if (t.year > 0) tip += QString(" (%1)").arg(t.year);
         if (!t.discSubtitle.trimmed().isEmpty()) {
-            tip += QString(" (Disc %1 — %2)").arg(qMax(1, t.discNumber)).arg(t.discSubtitle.trimmed());
+            tip += QString("\nDisc %1 — %2").arg(qMax(1, t.discNumber)).arg(t.discSubtitle.trimmed());
+        }
+        if (!t.format.isEmpty()) {
+            tip += QString("\n%1%2").arg(t.format, t.bitrate > 0 ? QString(" • %1 kbps").arg(t.bitrate) : QString());
         }
         item->setToolTip(tip);
-        if (m_showQueueArtwork && m_artCache && !t.artHash.isEmpty()) {
+
+        if (showArt && m_artCache && !t.artHash.isEmpty()) {
             auto it = iconCache.find(t.artHash);
             if (it == iconCache.end()) {
-                QPixmap px = m_artCache->getFullArtwork(t.artHash, 34);
+                QPixmap px = m_artCache->getFullArtwork(t.artHash, artPx);
                 it = iconCache.insert(t.artHash, px.isNull() ? QIcon() : QIcon(px));
             }
             if (!it.value().isNull()) {
                 item->setIcon(it.value());
             }
         }
-        if (i == m_queueIndex) {
-            item->setForeground(QColor("#f5a623"));
-            QFont f = item->font();
-            f.setBold(true);
-            item->setFont(f);
-        }
         m_queueList->addItem(item);
     }
+    m_queueList->doItemsLayout();
     if (m_queueIndex >= 0 && m_queueIndex < m_queueList->count()) {
         m_queueList->scrollToItem(m_queueList->item(m_queueIndex));
     }
@@ -5578,6 +5606,7 @@ void MainWindow::setupMenuBar() {
         QSettings("Honeycomb", "Honeycomb").setValue("ui/showAlbumGroupHeaders", on);
         refreshCurrentView(false);
     });
+    connect(viewMenu->addAction("🎨 Customize Queue Appearance..."), &QAction::triggered, this, &MainWindow::openQueueStyleDialog);
     viewMenu->addSeparator();
     connect(viewMenu->addAction("Compact Player Mode"), &QAction::triggered, this, &MainWindow::toggleCompactPlayer);
     connect(viewMenu->addAction("Mini Player"), &QAction::triggered, this, &MainWindow::enterMiniPlayer);
@@ -8520,6 +8549,18 @@ void MainWindow::syncRatingsToAudioFiles() {
         this, "Sync Complete",
         QString("Wrote FMPS_RATING / RATING / PLAY_COUNT / LOVED tags to <b>%1</b> audio file(s).<br>Failed / unsupported: %2")
             .arg(written).arg(failed));
+}
+
+void MainWindow::openQueueStyleDialog() {
+    QueueStyleDialog dlg(m_queueStyle, this);
+    connect(&dlg, &QueueStyleDialog::configChangedLive, this, [this](const QueueDisplayConfig& cfg) {
+        m_queueStyle = cfg;
+        refreshQueueWidget();
+    });
+    if (dlg.exec() == QDialog::Accepted) {
+        m_queueStyle = dlg.config();
+        refreshQueueWidget();
+    }
 }
 
 } // namespace honeycomb

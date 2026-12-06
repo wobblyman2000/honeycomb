@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(Honeycomb VERSION 5.0.3 LANGUAGES CXX)
+project(Honeycomb VERSION 5.1.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -82,6 +82,8 @@ add_executable(honeycomb
     src/ui/CratePickerDialog.cpp
     src/ui/IncompleteAlbumsDialog.h
     src/ui/IncompleteAlbumsDialog.cpp
+    src/ui/QueueStyleDialog.h
+    src/ui/QueueStyleDialog.cpp
     src/ui/HighlightRulesDialog.h
     src/ui/HighlightRulesDialog.cpp
     src/ui/RuleBuilderDialog.cpp

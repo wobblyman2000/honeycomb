@@ -27,6 +27,7 @@
 #include "ui/MiniPlayerWindow.h"
 #include "ui/MusicExplorerPage.h"
 #include "ui/NowPlayingPage.h"
+#include "ui/QueueStyleDialog.h"
 #include "ui/RadioPodcastPages.h"
 #include "ui/SpectrumWidget.h"
 #include "ui/StarRatingWidget.h"
@@ -107,6 +108,7 @@ private:
     void openCratePickerDialog();
     void openIncompleteAlbumsDialog();
     void syncRatingsToAudioFiles();
+    void openQueueStyleDialog();
 
     void openAlbumDrawer(const Album& album);
     void closeAlbumDrawer();
@@ -420,6 +422,8 @@ private:
     SpectrumWidget* m_spectrum = nullptr;
     QPushButton* m_autoDjBtn = nullptr;
     QListWidget* m_queueList = nullptr;
+    QueueDisplayConfig m_queueStyle;
+    QueueItemDelegate* m_queueDelegate = nullptr;
     QPushButton* m_fetchLyricsBtn = nullptr;
     QPushButton* m_autoLyricsBtn = nullptr;
     QLabel* m_lyricsStatusLabel = nullptr;
