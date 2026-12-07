@@ -1411,6 +1411,30 @@ bool Database::deleteCollection(const QString& id) {
     return ok;
 }
 
+bool Database::updateCollectionOrder(const QStringList& orderedIds) {
+    if (orderedIds.isEmpty()) return true;
+    QMutexLocker lock(&m_mutex);
+    if (!m_db) return false;
+
+    sqlite3_exec(m_db, "BEGIN TRANSACTION;", nullptr, nullptr, nullptr);
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(m_db, "UPDATE collections SET sort_index = ? WHERE id = ?", -1, &stmt, nullptr) != SQLITE_OK) {
+        sqlite3_exec(m_db, "ROLLBACK;", nullptr, nullptr, nullptr);
+        return false;
+    }
+    int idx = 1;
+    for (const QString& id : orderedIds) {
+        sqlite3_reset(stmt);
+        sqlite3_bind_int(stmt, 1, idx++);
+        const QByteArray idUtf8 = id.toUtf8();
+        sqlite3_bind_text(stmt, 2, idUtf8.constData(), idUtf8.size(), SQLITE_TRANSIENT);
+        sqlite3_step(stmt);
+    }
+    sqlite3_finalize(stmt);
+    sqlite3_exec(m_db, "COMMIT;", nullptr, nullptr, nullptr);
+    return true;
+}
+
 QVector<Database::Playlist> Database::loadPlaylists() const {
     QMutexLocker lock(&m_mutex);
     QVector<Playlist> out;

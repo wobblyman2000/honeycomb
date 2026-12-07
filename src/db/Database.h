@@ -96,6 +96,7 @@ public:
     QVector<Collection> loadCollections() const;
     bool saveCollection(const Collection& col);
     bool deleteCollection(const QString& id);
+    bool updateCollectionOrder(const QStringList& orderedIds);
 
     // Static Playlists
     struct Playlist {

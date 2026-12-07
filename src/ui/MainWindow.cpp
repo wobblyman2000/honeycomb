@@ -2028,9 +2028,31 @@ void MainWindow::setupUi() {
             QMenu menu(this);
             QAction* newColAct = menu.addAction("+ New Collection...");
             QAction* newFolderAct = menu.addAction("+ New Collection Folder...");
+            menu.addSeparator();
+            QAction* sortAlphaAct = menu.addAction("Sort Collections Alphabetically (A–Z)");
             QAction* chosen = menu.exec(m_sidebarList->viewport()->mapToGlobal(pos));
-            if (chosen == newFolderAct) onNewCollectionFolder();
-            else if (chosen == newColAct) onNewCollection();
+            if (chosen == newFolderAct) {
+                onNewCollectionFolder();
+            } else if (chosen == newColAct) {
+                onNewCollection();
+            } else if (chosen == sortAlphaAct) {
+                QVector<Collection> sorted = m_collections;
+                std::sort(sorted.begin(), sorted.end(), [](const Collection& a, const Collection& b) {
+                    if (a.isSystem != b.isSystem) return a.isSystem;
+                    return a.name.compare(b.name, Qt::CaseInsensitive) < 0;
+                });
+                QStringList orderedIds;
+                orderedIds.reserve(sorted.size());
+                for (const auto& c : sorted) orderedIds.append(c.id);
+                m_db.updateCollectionOrder(orderedIds);
+
+                QStringList folders = collectionFolders();
+                folders.sort(Qt::CaseInsensitive);
+                saveCollectionFolders(folders);
+
+                loadCollectionsSidebar();
+                updateStatusSelection("Sorted Collections alphabetically (A–Z)");
+            }
             return;
         }
         if (id == "__smart_pl_root__") {
@@ -2858,12 +2880,6 @@ void MainWindow::loadCollectionsSidebar() {
     };
 
     addHeader("LIBRARY", "__lib_root__");
-    {
-        auto* npItem = new QListWidgetItem("  ▶ Now Playing");
-        npItem->setData(Qt::UserRole, "__now_playing__");
-        npItem->setData(Qt::UserRole + 1, false);
-        m_sidebarList->addItem(npItem);
-    }
     for (const auto& c : m_collections) {
         if (c.isSystem) {
             auto* item = new QListWidgetItem("  " + c.name);
@@ -2871,6 +2887,12 @@ void MainWindow::loadCollectionsSidebar() {
             item->setData(Qt::UserRole + 1, false);
             m_sidebarList->addItem(item);
         }
+    }
+    {
+        auto* npItem = new QListWidgetItem("  ▶ Now Playing");
+        npItem->setData(Qt::UserRole, "__now_playing__");
+        npItem->setData(Qt::UserRole + 1, false);
+        m_sidebarList->addItem(npItem);
     }
     {
         const int inCnt = m_db.inboxCount();
@@ -7811,7 +7833,7 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
                 if (item && !item->data(Qt::UserRole + 1).toBool()) {
                     const QString id = item->data(Qt::UserRole).toString();
                     for (const auto& c : m_collections) {
-                        if (c.id == id && !c.isSystem && !c.isSmartPlaylist) {
+                        if (c.id == id && !c.isSystem) {
                             m_sidebarDragColId = id;
                             break;
                         }
@@ -7846,6 +7868,14 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
                     if (targetId.startsWith("__col_folder__:") || targetId == "__col_root__") {
                         de->acceptProposedAction();
                         return true;
+                    }
+                    if (!item->data(Qt::UserRole + 1).toBool()) {
+                        for (const auto& c : m_collections) {
+                            if (c.id == targetId && !c.isSystem) {
+                                de->acceptProposedAction();
+                                return true;
+                            }
+                        }
                     }
                 }
             }
@@ -7885,6 +7915,29 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
                         moveCollectionToFolder(colId, QString());
                         de->acceptProposedAction();
                         return true;
+                    } else if (targetId != colId && !item->data(Qt::UserRole + 1).toBool()) {
+                        int srcIdx = -1, dstIdx = -1;
+                        for (int i = 0; i < m_collections.size(); ++i) {
+                            if (m_collections[i].id == colId) srcIdx = i;
+                            if (m_collections[i].id == targetId) dstIdx = i;
+                        }
+                        if (srcIdx >= 0 && dstIdx >= 0 && !m_collections[dstIdx].isSystem) {
+                            Collection moved = m_collections.takeAt(srcIdx);
+                            const QString targetFolder = m_collections[dstIdx > srcIdx ? dstIdx - 1 : dstIdx].folder;
+                            const bool targetSmart = m_collections[dstIdx > srcIdx ? dstIdx - 1 : dstIdx].isSmartPlaylist;
+                            if (!moved.isSmartPlaylist && !targetSmart && moved.folder != targetFolder) {
+                                moved.folder = targetFolder;
+                                m_db.saveCollection(moved);
+                            }
+                            m_collections.insert(dstIdx, moved);
+                            QStringList orderedIds;
+                            orderedIds.reserve(m_collections.size());
+                            for (const auto& c : m_collections) orderedIds.append(c.id);
+                            m_db.updateCollectionOrder(orderedIds);
+                            loadCollectionsSidebar();
+                            de->acceptProposedAction();
+                            return true;
+                        }
                     }
                 }
             }
