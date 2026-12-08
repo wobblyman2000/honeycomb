@@ -17,9 +17,9 @@ namespace {
 
 class BarChartWidget : public QWidget {
 public:
-    explicit BarChartWidget(const QString& title, const QColor& barColor, QWidget* parent = nullptr)
-        : QWidget(parent), m_title(title), m_barColor(barColor) {
-        setMinimumHeight(200);
+    explicit BarChartWidget(const QString& title, const QColor& barColor, QWidget* parent = nullptr, int maxRows = 9)
+        : QWidget(parent), m_title(title), m_barColor(barColor), m_maxRows(maxRows) {
+        setMinimumHeight(maxRows > 9 ? 280 : 200);
     }
 
     void setItems(const QVector<QPair<QString, int>>& items, int totalCount) {
@@ -55,7 +55,7 @@ protected:
         int maxVal = 1;
         for (const auto& it : m_items) maxVal = qMax(maxVal, it.second);
 
-        const int rows = qMin(m_items.size(), 9);
+        const int rows = qMin(m_items.size(), m_maxRows);
         const int topY = 36;
         const int rowH = qMax(18, (height() - topY - 10) / qMax(1, rows));
         const int labelW = 115;
@@ -92,9 +92,13 @@ protected:
         }
     }
 
+public:
+    void setTitle(const QString& title) { m_title = title; update(); }
+
 private:
     QString m_title;
     QColor m_barColor;
+    int m_maxRows = 9;
     QVector<QPair<QString, int>> m_items;
     int m_total = 1;
 };
@@ -285,7 +289,7 @@ StatsHistoryPage::StatsHistoryPage(Database* db, QWidget* parent)
     m_yearSummaryLabel->setStyleSheet(
         "background: #1a1c24; border: 1px solid #2b2f3f; border-radius: 6px; "
         "padding: 12px; color: #e8ebf4; font-size: 13px;");
-    m_monthlyChart = new BarChartWidget("Monthly Listening Activity (Last 12 Months)", QColor("#f5a623"), yearTab);
+    m_monthlyChart = new BarChartWidget("Monthly Listening Activity (Last 12 Months)", QColor("#f5a623"), yearTab, 12);
     yearLay->addWidget(m_yearSummaryLabel);
     yearLay->addWidget(m_monthlyChart, 1);
     tabs->addTab(yearTab, "Year in Review");
@@ -339,20 +343,49 @@ void StatsHistoryPage::populateStatTable(QTableWidget* table,
 
 void StatsHistoryPage::refresh() {
     if (!m_db) return;
-    const int days = m_periodCombo->currentData().toInt();
-    const int64_t since = days > 0 ? (QDateTime::currentSecsSinceEpoch() - int64_t(days) * 86400) : 0;
 
-    const auto st = m_db->queryLibraryStats(since);
+    // Populate distinct calendar years from play_history without losing selection
+    {
+        const int prevData = m_periodCombo->currentData().toInt();
+        const QVector<int> years = m_db->queryPlayHistoryYears();
+        const int curYear = QDate::currentDate().year();
+        QVector<int> allYears = years;
+        if (!allYears.contains(curYear)) allYears.prepend(curYear);
+
+        const QSignalBlocker blocker(m_periodCombo);
+        while (m_periodCombo->count() > 4) {
+            m_periodCombo->removeItem(m_periodCombo->count() - 1);
+        }
+        for (int y : allYears) {
+            m_periodCombo->addItem(QString("Year %1").arg(y), 10000 + y);
+        }
+        const int idx = m_periodCombo->findData(prevData);
+        if (idx >= 0) m_periodCombo->setCurrentIndex(idx);
+    }
+
+    const int periodCode = m_periodCombo->currentData().toInt();
+    int64_t since = 0;
+    int64_t until = 0;
+    int selectedYear = 0;
+    if (periodCode >= 10000) {
+        selectedYear = periodCode - 10000;
+        since = QDateTime(QDate(selectedYear, 1, 1), QTime(0, 0, 0)).toSecsSinceEpoch();
+        until = QDateTime(QDate(selectedYear + 1, 1, 1), QTime(0, 0, 0)).toSecsSinceEpoch();
+    } else if (periodCode > 0) {
+        since = QDateTime::currentSecsSinceEpoch() - int64_t(periodCode) * 86400;
+    }
+
+    const auto st = m_db->queryLibraryStats(since, until);
     m_playsVal->setText(QString::number(st.totalPlays));
     m_listenVal->setText(formatHoursMins(st.totalListenMs));
     m_tracksVal->setText(QString::number(st.totalTracks));
     m_albumsVal->setText(QString::number(st.totalAlbums));
     m_artistsVal->setText(QString::number(st.totalArtists));
 
-    populateStatTable(m_topArtistsTable, m_db->queryTopArtists(since, 25), false);
-    populateStatTable(m_topAlbumsTable, m_db->queryTopAlbums(since, 25), true);
-    populateStatTable(m_topTracksTable, m_db->queryTopTracks(since, 30), true);
-    populateStatTable(m_topGenresTable, m_db->queryTopGenres(since, 20), false);
+    populateStatTable(m_topArtistsTable, m_db->queryTopArtists(since, 25, until), false);
+    populateStatTable(m_topAlbumsTable, m_db->queryTopAlbums(since, 25, until), true);
+    populateStatTable(m_topTracksTable, m_db->queryTopTracks(since, 30, until), true);
+    populateStatTable(m_topGenresTable, m_db->queryTopGenres(since, 20, until), false);
 
     m_history = m_db->queryPlayHistory(250);
     m_historyTable->setRowCount(0);
@@ -419,18 +452,27 @@ void StatsHistoryPage::refresh() {
     if (auto* c = static_cast<BarChartWidget*>(m_decadeChart)) c->setItems(toSortedPairs(decCounts), n);
     if (auto* c = static_cast<BarChartWidget*>(m_genreChart)) c->setItems(toSortedPairs(genCounts), n);
 
-    // Year in Review: aggregate last 12 months of listening history
+    // Year in Review: aggregate either selected calendar year (Jan–Dec) or rolling last 12 months
     {
         const QDate today = QDate::currentDate();
         QVector<QPair<QString, int>> monthBuckets;
         QHash<QString, int> monthIndex;
-        for (int m = 11; m >= 0; --m) {
-            const QDate d = today.addMonths(-m);
-            const QString key = d.toString("yyyy-MM");
-            monthIndex.insert(key, monthBuckets.size());
-            monthBuckets.append({d.toString("MMM yyyy"), 0});
+        if (selectedYear > 0) {
+            for (int m = 1; m <= 12; ++m) {
+                const QDate d(selectedYear, m, 1);
+                const QString key = d.toString("yyyy-MM");
+                monthIndex.insert(key, monthBuckets.size());
+                monthBuckets.append({d.toString("MMM yyyy"), 0});
+            }
+        } else {
+            for (int m = 11; m >= 0; --m) {
+                const QDate d = today.addMonths(-m);
+                const QString key = d.toString("yyyy-MM");
+                monthIndex.insert(key, monthBuckets.size());
+                monthBuckets.append({d.toString("MMM yyyy"), 0});
+            }
         }
-        const auto yearHist = m_db->queryPlayHistory(5000);
+        const auto yearHist = m_db->queryPlayHistory(20000);
         int yearPlays = 0;
         int64_t yearMs = 0;
         QHash<QString, int> yearArtistPlays;
@@ -457,11 +499,15 @@ void StatsHistoryPage::refresh() {
         for (auto it = yearAlbumPlays.begin(); it != yearAlbumPlays.end(); ++it) {
             if (it.value() > topAlbCnt) { topAlbCnt = it.value(); topAlb = it.key(); }
         }
+        const QString heading = (selectedYear > 0)
+            ? QString("%1 Year in Review").arg(selectedYear)
+            : QStringLiteral("Last 12 Months Summary");
         if (m_yearSummaryLabel) {
             m_yearSummaryLabel->setText(
-                QString("<b>Last 12 Months Summary:</b>  %1 plays  •  %2 listened  •  "
-                        "Top Artist: <span style='color:#f5a623'>%3</span> (%4)  •  "
-                        "Top Album: <span style='color:#f5a623'>%5</span> (%6)")
+                QString("<b>%1:</b>  %2 plays  •  %3 listened  •  "
+                        "Top Artist: <span style='color:#f5a623'>%4</span> (%5)  •  "
+                        "Top Album: <span style='color:#f5a623'>%6</span> (%7)")
+                    .arg(heading)
                     .arg(yearPlays)
                     .arg(formatHoursMins(yearMs))
                     .arg(topArt.toHtmlEscaped())
@@ -469,10 +515,11 @@ void StatsHistoryPage::refresh() {
                     .arg(topAlb.toHtmlEscaped())
                     .arg(topAlbCnt));
         }
-        // BarChartWidget displays up to 9 rows; show the 9 most recent months
-        QVector<QPair<QString, int>> recent9 = monthBuckets.size() > 9 ? monthBuckets.mid(monthBuckets.size() - 9) : monthBuckets;
         if (auto* c = static_cast<BarChartWidget*>(m_monthlyChart)) {
-            c->setItems(recent9, qMax(1, yearPlays));
+            c->setTitle(selectedYear > 0
+                ? QString("Monthly Listening Activity (%1)").arg(selectedYear)
+                : QStringLiteral("Monthly Listening Activity (Last 12 Months)"));
+            c->setItems(monthBuckets, qMax(1, yearPlays));
         }
     }
 

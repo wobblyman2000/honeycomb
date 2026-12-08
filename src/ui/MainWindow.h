@@ -141,12 +141,20 @@ private:
     void openDeviceSyncDialog();
     void backupLibrary();
     void restoreLibrary();
+    bool createBackupArchive(const QString& destPath, int* dbCountOut = nullptr,
+                             bool* bundledConfOut = nullptr, int* thumbCountOut = nullptr);
+    bool restoreBackupFromFile(const QString& archivePath);
+    void openBackupManager();
+    void runAutoBackupIfDue();
+    void openTagCleanupDialog();
     void togglePartyMode();
     bool checkPartyModeAllowed();
     void openShortcutsDialog();
     void setupShortcuts();
     void reloadShortcuts();
     void addBookmarkAtCurrentPos();
+    void addBookmarkAtTime(double posSec);
+    void refreshWaveformBookmarks();
     void rebuildBookmarksMenu(QMenu* menu);
     void openScrobbleSettings();
     void openLibraryHealthDialog();

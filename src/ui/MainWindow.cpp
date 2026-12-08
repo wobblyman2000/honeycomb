@@ -1,5 +1,6 @@
 #include "MainWindow.h"
 #include "AcoustIdDialog.h"
+#include "AlbumExtrasDialog.h"
 #include "AppIcon.h"
 #include "AppearanceDialog.h"
 #include "AudioIntegrityDialog.h"
@@ -32,6 +33,7 @@
 #include "ReplayGainDialog.h"
 #include "RuleBuilderDialog.h"
 #include "ShortcutsDialog.h"
+#include "TagCleanupDialog.h"
 #include "TagEditorDialog.h"
 #include "ThemeManager.h"
 
@@ -1135,6 +1137,49 @@ void MainWindow::setupUi() {
 
     m_waveform = new WaveformWidget(m_rightPane);
     connect(m_waveform, &WaveformWidget::seekRequested, this, &MainWindow::activeSeekSeconds);
+    connect(m_waveform, &WaveformWidget::addBookmarkAtRequested, this, &MainWindow::addBookmarkAtTime);
+    connect(m_waveform, &WaveformWidget::deleteBookmarkRequested, this, [this](int64_t id) {
+        m_db.deleteBookmark(id);
+        refreshWaveformBookmarks();
+    });
+    connect(m_waveform, &WaveformWidget::setLoopARequested, this, [this](double sec) {
+        m_loopA = sec;
+        if (m_loopB > 0.0 && m_loopB <= m_loopA + 0.5) m_loopB = -1.0;
+        if (m_waveform) m_waveform->setLoopRange(m_loopA, m_loopB);
+        if (m_abLoopBtn) {
+            if (m_loopB > m_loopA) {
+                m_abLoopBtn->setText("A↔B");
+                m_abLoopBtn->setStyleSheet("background: #f5a623; color: #101116; font-weight: bold;");
+            } else {
+                m_abLoopBtn->setText("A-");
+                m_abLoopBtn->setStyleSheet("background: #3a2d14; color: #f5a623; font-weight: bold;");
+            }
+        }
+        updateStatusSelection(QString("Loop A set at %1").arg(formatSec(m_loopA)));
+    });
+    connect(m_waveform, &WaveformWidget::setLoopBRequested, this, [this](double sec) {
+        if (m_loopA < 0.0) m_loopA = 0.0;
+        if (sec > m_loopA + 0.5) {
+            m_loopB = sec;
+            if (m_waveform) m_waveform->setLoopRange(m_loopA, m_loopB);
+            if (m_abLoopBtn) {
+                m_abLoopBtn->setText("A↔B");
+                m_abLoopBtn->setStyleSheet("background: #f5a623; color: #101116; font-weight: bold;");
+            }
+            updateStatusSelection(QString("Looping %1 ↔ %2").arg(formatSec(m_loopA), formatSec(m_loopB)));
+            activeSeekSeconds(m_loopA);
+        }
+    });
+    connect(m_waveform, &WaveformWidget::clearLoopRequested, this, [this]() {
+        m_loopA = -1.0;
+        m_loopB = -1.0;
+        if (m_waveform) m_waveform->setLoopRange(-1.0, -1.0);
+        if (m_abLoopBtn) {
+            m_abLoopBtn->setText("A-B");
+            m_abLoopBtn->setStyleSheet("");
+        }
+        updateStatusSelection("A–B Loop cleared");
+    });
     rightLayout->addWidget(m_waveform);
 
     m_spectrum = new SpectrumWidget(m_rightPane);
@@ -4637,7 +4682,10 @@ void MainWindow::updateNowPlayingPanel(const Track& t) {
         m_nowPlayingPage->setBookletAvailable(!m_currentTrackBookletFiles.isEmpty(), m_currentTrackBookletFiles.size());
         m_nowPlayingPage->resetLyricsOffset();
     }
-    if (m_waveform) m_waveform->setTrack(t.path, t.durationMs / 1000.0);
+    if (m_waveform) {
+        m_waveform->setTrack(t.path, t.durationMs / 1000.0);
+        refreshWaveformBookmarks();
+    }
     if (m_spectrum) m_spectrum->setTrack(t.path);
     if (m_audio) {
         bool isSequentialAlbum = false;
@@ -5654,6 +5702,7 @@ void MainWindow::setupMenuBar() {
     fileMenu->addSeparator();
     connect(fileMenu->addAction("Backup Library & Settings..."), &QAction::triggered, this, &MainWindow::backupLibrary);
     connect(fileMenu->addAction("Restore Library from Backup..."), &QAction::triggered, this, &MainWindow::restoreLibrary);
+    connect(fileMenu->addAction("Auto-Backup & Snapshots..."), &QAction::triggered, this, &MainWindow::openBackupManager);
     connect(fileMenu->addAction("Optimize & Compact Database (VACUUM)..."), &QAction::triggered, this, &MainWindow::optimizeDatabase);
     connect(fileMenu->addAction("Export Library / Collection Report (HTML / CSV)..."), &QAction::triggered, this, &MainWindow::exportLibraryReport);
     fileMenu->addSeparator();
@@ -5828,6 +5877,7 @@ void MainWindow::setupMenuBar() {
     connect(toolsMenu->addAction("Analyze BPM (Tempo)..."), &QAction::triggered, this, [this]() { openBpmAnalyzer(); });
     connect(toolsMenu->addAction("Quick Command Palette (Ctrl+K)..."), &QAction::triggered, this, &MainWindow::openCommandPalette);
     connect(toolsMenu->addAction("Duplicate Track Finder & Quality Comparator..."), &QAction::triggered, this, &MainWindow::openDuplicateFinder);
+    connect(toolsMenu->addAction("Genre, Artist & Album Artist Cleanup / Merge..."), &QAction::triggered, this, &MainWindow::openTagCleanupDialog);
     connect(toolsMenu->addAction("Library Health & Missing Tracks..."), &QAction::triggered, this, &MainWindow::openLibraryHealthDialog);
     connect(toolsMenu->addAction("Auto-Rate Tracks (Smart Rating Engine)..."), &QAction::triggered, this, &MainWindow::openAutoRateDialog);
     connect(toolsMenu->addAction("Playlist Mixer..."), &QAction::triggered, this, &MainWindow::openPlaylistMixerDialog);
@@ -6843,6 +6893,7 @@ void MainWindow::rebuildLibraryMenu() {
     m_libraryMenu->addSeparator();
     connect(m_libraryMenu->addAction("Backup Library & Settings..."), &QAction::triggered, this, &MainWindow::backupLibrary);
     connect(m_libraryMenu->addAction("Restore Library from Backup..."), &QAction::triggered, this, &MainWindow::restoreLibrary);
+    connect(m_libraryMenu->addAction("Auto-Backup & Snapshots..."), &QAction::triggered, this, &MainWindow::openBackupManager);
     connect(m_libraryMenu->addAction("Optimize & Compact Database (VACUUM)..."), &QAction::triggered, this, &MainWindow::optimizeDatabase);
 }
 
@@ -7186,18 +7237,38 @@ void MainWindow::reloadShortcuts() {
 }
 
 void MainWindow::addBookmarkAtCurrentPos() {
+    addBookmarkAtTime(m_currentPosSec);
+}
+
+void MainWindow::addBookmarkAtTime(double posSec) {
     if (m_queueIndex < 0 || m_queueIndex >= m_queue.size()) return;
     const Track& t = m_queue[m_queueIndex];
     bool ok = false;
-    const QString defLabel = QString("Bookmark @ %1").arg(formatSec(m_currentPosSec));
+    const QString defLabel = QString("Bookmark @ %1").arg(formatSec(posSec));
     const QString label = QInputDialog::getText(
         this, "Add Bookmark",
-        QString("Bookmark label for \"%1\" at %2:").arg(t.title, formatSec(m_currentPosSec)),
+        QString("Bookmark label for \"%1\" at %2:").arg(t.title, formatSec(posSec)),
         QLineEdit::Normal, defLabel, &ok).trimmed();
     if (!ok || label.isEmpty()) return;
 
-    m_db.addBookmark(t.path, m_currentPosSec, label);
+    m_db.addBookmark(t.path, posSec, label);
+    refreshWaveformBookmarks();
     m_scanStatusLabel->setText(QString("Saved bookmark: %1").arg(label));
+}
+
+void MainWindow::refreshWaveformBookmarks() {
+    if (!m_waveform) return;
+    if (m_queueIndex < 0 || m_queueIndex >= m_queue.size()) {
+        m_waveform->setBookmarks({});
+        return;
+    }
+    const auto bms = m_db.loadBookmarks(m_queue[m_queueIndex].path);
+    QVector<WaveformBookmark> pins;
+    pins.reserve(bms.size());
+    for (const auto& b : bms) {
+        pins.append({b.id, b.positionSec, b.label});
+    }
+    m_waveform->setBookmarks(pins);
 }
 
 void MainWindow::rebuildBookmarksMenu(QMenu* menu) {
@@ -7226,6 +7297,7 @@ void MainWindow::rebuildBookmarksMenu(QMenu* menu) {
     QAction* clearAct = menu->addAction("Clear Bookmarks for This Track");
     connect(clearAct, &QAction::triggered, this, [this, bms]() {
         for (const auto& b : bms) m_db.deleteBookmark(b.id);
+        refreshWaveformBookmarks();
     });
 }
 
@@ -7410,27 +7482,18 @@ void MainWindow::openEqualizer() {
     dlg.exec();
 }
 
-void MainWindow::backupLibrary() {
-    if (!checkPartyModeAllowed()) return;
-    const QString defName = QString("honeycomb-backup-%1.tar.gz")
-                                .arg(QDateTime::currentDateTime().toString("yyyyMMdd-HHmm"));
-    const QString dest = QFileDialog::getSaveFileName(
-        this, "Backup Library & Settings",
-        QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation) + "/" + defName,
-        "Backup Archive (*.tar.gz)");
-    if (dest.isEmpty()) return;
+bool MainWindow::createBackupArchive(const QString& destPath, int* dbCountOut,
+                                     bool* bundledConfOut, int* thumbCountOut) {
+    if (destPath.isEmpty()) return false;
+    QDir().mkpath(QFileInfo(destPath).absolutePath());
 
-    // Flush current settings to disk before copying Honeycomb.conf
     saveSession();
     QSettings settings("Honeycomb", "Honeycomb");
     settings.sync();
     const QString confPath = settings.fileName();
 
     QTemporaryDir stageDir;
-    if (!stageDir.isValid()) {
-        QMessageBox::warning(this, "Backup Failed", "Could not create temporary staging directory.");
-        return;
-    }
+    if (!stageDir.isValid()) return false;
 
     int dbCount = 0;
     QDir dataDir(m_dataDir);
@@ -7439,10 +7502,7 @@ void MainWindow::backupLibrary() {
             ++dbCount;
         }
     }
-    if (dbCount == 0) {
-        QMessageBox::warning(this, "Backup Library", "No database files found to back up.");
-        return;
-    }
+    if (dbCount == 0) return false;
 
     bool bundledConf = false;
     if (!confPath.isEmpty() && QFileInfo::exists(confPath)) {
@@ -7461,8 +7521,28 @@ void MainWindow::backupLibrary() {
         }
     }
 
-    const int rc = QProcess::execute("tar", {"-czf", dest, "-C", stageDir.path(), "."});
-    if (rc == 0) {
+    if (dbCountOut) *dbCountOut = dbCount;
+    if (bundledConfOut) *bundledConfOut = bundledConf;
+    if (thumbCountOut) *thumbCountOut = thumbCount;
+
+    const int rc = QProcess::execute("tar", {"-czf", destPath, "-C", stageDir.path(), "."});
+    return (rc == 0);
+}
+
+void MainWindow::backupLibrary() {
+    if (!checkPartyModeAllowed()) return;
+    const QString defName = QString("honeycomb-backup-%1.tar.gz")
+                                .arg(QDateTime::currentDateTime().toString("yyyyMMdd-HHmm"));
+    const QString dest = QFileDialog::getSaveFileName(
+        this, "Backup Library & Settings",
+        QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation) + "/" + defName,
+        "Backup Archive (*.tar.gz)");
+    if (dest.isEmpty()) return;
+
+    int dbCount = 0;
+    bool bundledConf = false;
+    int thumbCount = 0;
+    if (createBackupArchive(dest, &dbCount, &bundledConf, &thumbCount)) {
         QMessageBox::information(
             this, "Backup Complete",
             QString("Full backup saved to:\n%1\n\nIncluded:\n"
@@ -7478,37 +7558,31 @@ void MainWindow::backupLibrary() {
     }
 }
 
-void MainWindow::restoreLibrary() {
-    if (!checkPartyModeAllowed()) return;
-    const QString archive = QFileDialog::getOpenFileName(
-        this, "Restore Library from Backup",
-        QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation),
-        "Backup Archive (*.tar.gz)");
-    if (archive.isEmpty()) return;
+bool MainWindow::restoreBackupFromFile(const QString& archive) {
+    if (archive.isEmpty() || !QFileInfo::exists(archive)) return false;
 
     const auto ans = QMessageBox::question(
         this, "Restore Library & Settings",
-        "Restoring from this backup will replace your current Honeycomb database(s), "
-        "settings, themes, and custom collection thumbnails.\nContinue?",
+        QString("Restoring from:\n%1\n\nThis will replace your current Honeycomb database(s), "
+                "settings, themes, and custom collection thumbnails.\nContinue?").arg(archive),
         QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel);
-    if (ans != QMessageBox::Yes) return;
+    if (ans != QMessageBox::Yes) return false;
 
     QTemporaryDir extractDir;
     if (!extractDir.isValid()) {
         QMessageBox::warning(this, "Restore Failed", "Could not create temporary extraction directory.");
-        return;
+        return false;
     }
 
     const int rc = QProcess::execute("tar", {"-xzf", archive, "-C", extractDir.path()});
     if (rc != 0) {
         QMessageBox::warning(this, "Restore Failed", "tar reported an error while extracting the backup.");
-        return;
+        return false;
     }
 
     activeStop();
     m_db.close();
 
-    // Restore database files
     QDir extDir(extractDir.path());
     for (const QString& f : extDir.entryList({"*.db", "*.db-wal", "*.db-shm"}, QDir::Files)) {
         const QString dst = m_dataDir + "/" + f;
@@ -7516,7 +7590,6 @@ void MainWindow::restoreLibrary() {
         QFile::copy(extDir.filePath(f), dst);
     }
 
-    // Restore collection thumbnails if present
     const QString extThumbs = extractDir.filePath("collection_thumbs");
     if (QDir(extThumbs).exists()) {
         const QString dstThumbs = m_dataDir + "/collection_thumbs";
@@ -7529,7 +7602,6 @@ void MainWindow::restoreLibrary() {
         }
     }
 
-    // Restore Honeycomb.conf settings if present
     const QString extConf = extractDir.filePath("Honeycomb.conf");
     bool restoredConf = false;
     if (QFileInfo::exists(extConf)) {
@@ -7566,6 +7638,212 @@ void MainWindow::restoreLibrary() {
         this, "Restore Complete",
         QString("Library database%1 restored successfully!")
             .arg(restoredConf ? ", settings, themes, and collection thumbnails" : ""));
+    return true;
+}
+
+void MainWindow::restoreLibrary() {
+    if (!checkPartyModeAllowed()) return;
+    const QString archive = QFileDialog::getOpenFileName(
+        this, "Restore Library from Backup",
+        QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation),
+        "Backup Archive (*.tar.gz)");
+    if (archive.isEmpty()) return;
+    restoreBackupFromFile(archive);
+}
+
+void MainWindow::openBackupManager() {
+    if (!checkPartyModeAllowed()) return;
+
+    QSettings s("Honeycomb", "Honeycomb");
+    const QString defDir = m_dataDir + "/backups";
+
+    QDialog dlg(this);
+    dlg.setWindowTitle("Auto-Backup & Snapshot Manager");
+    dlg.resize(740, 520);
+    auto* lay = new QVBoxLayout(&dlg);
+    lay->setContentsMargins(14, 12, 14, 12);
+    lay->setSpacing(10);
+
+    auto* enableCheck = new QCheckBox("Automatically back up library, ratings, playlists & settings on exit", &dlg);
+    enableCheck->setChecked(s.value("backup/autoEnabled", false).toBool());
+    lay->addWidget(enableCheck);
+
+    auto* optsRow = new QHBoxLayout();
+    auto* freqCombo = new QComboBox(&dlg);
+    freqCombo->addItem("Every Exit", 0);
+    freqCombo->addItem("Daily (24h)", 86400);
+    freqCombo->addItem("Weekly (7d)", 604800);
+    const int savedFreq = s.value("backup/frequencySec", 86400).toInt();
+    const int fIdx = freqCombo->findData(savedFreq);
+    if (fIdx >= 0) freqCombo->setCurrentIndex(fIdx);
+
+    auto* keepSpin = new QSpinBox(&dlg);
+    keepSpin->setRange(1, 50);
+    keepSpin->setValue(s.value("backup/keepCount", 7).toInt());
+
+    optsRow->addWidget(new QLabel("Frequency:", &dlg));
+    optsRow->addWidget(freqCombo);
+    optsRow->addSpacing(12);
+    optsRow->addWidget(new QLabel("Keep Last:", &dlg));
+    optsRow->addWidget(keepSpin);
+    optsRow->addWidget(new QLabel("snapshots", &dlg));
+    optsRow->addStretch();
+    lay->addLayout(optsRow);
+
+    auto* dirRow = new QHBoxLayout();
+    auto* dirEdit = new QLineEdit(s.value("backup/dir", defDir).toString(), &dlg);
+    auto* browseBtn = new QPushButton("Browse...", &dlg);
+    auto* openDirBtn = new QPushButton("Open Folder", &dlg);
+    dirRow->addWidget(new QLabel("Backup Folder:", &dlg));
+    dirRow->addWidget(dirEdit, 1);
+    dirRow->addWidget(browseBtn);
+    dirRow->addWidget(openDirBtn);
+    lay->addLayout(dirRow);
+
+    auto* table = new QTableWidget(0, 3, &dlg);
+    table->setHorizontalHeaderLabels({"Snapshot File", "Date", "Size"});
+    table->verticalHeader()->setVisible(false);
+    table->setSelectionBehavior(QAbstractItemView::SelectRows);
+    table->setSelectionMode(QAbstractItemView::SingleSelection);
+    table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    table->setAlternatingRowColors(true);
+    table->setShowGrid(false);
+    table->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+    table->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+    table->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+    lay->addWidget(table, 1);
+
+    auto reloadSnapshots = [&]() {
+        table->setRowCount(0);
+        QDir d(dirEdit->text().trimmed());
+        if (!d.exists()) return;
+        const auto files = d.entryInfoList({"*.tar.gz"}, QDir::Files, QDir::Time);
+        table->setRowCount(files.size());
+        for (int i = 0; i < files.size(); ++i) {
+            const auto& fi = files[i];
+            auto* nameItem = new QTableWidgetItem(fi.fileName());
+            nameItem->setData(Qt::UserRole, fi.absoluteFilePath());
+            auto* dateItem = new QTableWidgetItem(fi.lastModified().toString("yyyy-MM-dd HH:mm"));
+            const double mb = fi.size() / (1024.0 * 1024.0);
+            auto* sizeItem = new QTableWidgetItem(
+                mb >= 1.0 ? QString("%1 MB").arg(mb, 0, 'f', 2)
+                          : QString("%1 KB").arg(fi.size() / 1024.0, 0, 'f', 1));
+            sizeItem->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+            table->setItem(i, 0, nameItem);
+            table->setItem(i, 1, dateItem);
+            table->setItem(i, 2, sizeItem);
+        }
+    };
+
+    auto saveBackupPrefs = [&]() {
+        QSettings cfg("Honeycomb", "Honeycomb");
+        cfg.setValue("backup/autoEnabled", enableCheck->isChecked());
+        cfg.setValue("backup/frequencySec", freqCombo->currentData().toInt());
+        cfg.setValue("backup/keepCount", keepSpin->value());
+        cfg.setValue("backup/dir", dirEdit->text().trimmed());
+    };
+
+    auto* btnRow = new QHBoxLayout();
+    auto* snapNowBtn = new QPushButton("Create Snapshot Now", &dlg);
+    auto* restoreBtn = new QPushButton("Restore Selected", &dlg);
+    auto* deleteBtn = new QPushButton("Delete Selected", &dlg);
+    auto* closeBtn = new QPushButton("Save & Close", &dlg);
+    btnRow->addWidget(snapNowBtn);
+    btnRow->addWidget(restoreBtn);
+    btnRow->addWidget(deleteBtn);
+    btnRow->addStretch();
+    btnRow->addWidget(closeBtn);
+    lay->addLayout(btnRow);
+
+    connect(browseBtn, &QPushButton::clicked, &dlg, [&]() {
+        const QString picked = QFileDialog::getExistingDirectory(&dlg, "Choose Backup Folder", dirEdit->text());
+        if (!picked.isEmpty()) {
+            dirEdit->setText(picked);
+            reloadSnapshots();
+        }
+    });
+    connect(openDirBtn, &QPushButton::clicked, &dlg, [&]() {
+        const QString p = dirEdit->text().trimmed();
+        QDir().mkpath(p);
+        QDesktopServices::openUrl(QUrl::fromLocalFile(p));
+    });
+    connect(snapNowBtn, &QPushButton::clicked, &dlg, [&]() {
+        saveBackupPrefs();
+        const QString dirPath = dirEdit->text().trimmed();
+        QDir().mkpath(dirPath);
+        const QString dest = dirPath + "/" + QString("honeycomb-snapshot-%1.tar.gz")
+                                                 .arg(QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss"));
+        if (createBackupArchive(dest)) {
+            QSettings("Honeycomb", "Honeycomb").setValue("backup/lastAutoEpoch", QDateTime::currentSecsSinceEpoch());
+            reloadSnapshots();
+            updateStatusSelection(QString("Snapshot created: %1").arg(QFileInfo(dest).fileName()));
+        } else {
+            QMessageBox::warning(&dlg, "Backup Failed", "Could not create snapshot archive.");
+        }
+    });
+    connect(restoreBtn, &QPushButton::clicked, &dlg, [&]() {
+        const int row = table->currentRow();
+        if (row < 0) return;
+        const QString path = table->item(row, 0)->data(Qt::UserRole).toString();
+        if (restoreBackupFromFile(path)) {
+            dlg.accept();
+        }
+    });
+    connect(deleteBtn, &QPushButton::clicked, &dlg, [&]() {
+        const int row = table->currentRow();
+        if (row < 0) return;
+        const QString path = table->item(row, 0)->data(Qt::UserRole).toString();
+        if (QMessageBox::question(&dlg, "Delete Snapshot",
+                                  QString("Delete backup file?\n%1").arg(QFileInfo(path).fileName()),
+                                  QMessageBox::Yes | QMessageBox::Cancel) == QMessageBox::Yes) {
+            QFile::remove(path);
+            reloadSnapshots();
+        }
+    });
+    connect(closeBtn, &QPushButton::clicked, &dlg, [&]() {
+        saveBackupPrefs();
+        dlg.accept();
+    });
+
+    reloadSnapshots();
+    dlg.exec();
+}
+
+void MainWindow::runAutoBackupIfDue() {
+    QSettings s("Honeycomb", "Honeycomb");
+    if (!s.value("backup/autoEnabled", false).toBool()) return;
+
+    const int freqSec = s.value("backup/frequencySec", 86400).toInt();
+    const qint64 lastTs = s.value("backup/lastAutoEpoch", 0).toLongLong();
+    const qint64 nowTs = QDateTime::currentSecsSinceEpoch();
+    if (freqSec > 0 && lastTs > 0 && (nowTs - lastTs) < freqSec) return;
+
+    const QString dirPath = s.value("backup/dir", m_dataDir + "/backups").toString();
+    if (dirPath.isEmpty()) return;
+    QDir().mkpath(dirPath);
+
+    const QString dest = dirPath + "/" + QString("honeycomb-auto-%1.tar.gz")
+                                             .arg(QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss"));
+    if (createBackupArchive(dest)) {
+        s.setValue("backup/lastAutoEpoch", nowTs);
+        const int keepCount = qMax(1, s.value("backup/keepCount", 7).toInt());
+        QDir d(dirPath);
+        const auto autos = d.entryInfoList({"honeycomb-auto-*.tar.gz"}, QDir::Files, QDir::Time);
+        for (int i = keepCount; i < autos.size(); ++i) {
+            QFile::remove(autos[i].absoluteFilePath());
+        }
+    }
+}
+
+void MainWindow::openTagCleanupDialog() {
+    if (!checkPartyModeAllowed()) return;
+    TagCleanupDialog dlg(&m_db, this);
+    dlg.exec();
+    if (dlg.wasModified()) {
+        loadCollectionsSidebar();
+        refreshCurrentView(true);
+        updateStatusSelection("Genre / Artist tags merged and library refreshed");
+    }
 }
 
 void MainWindow::closeEvent(QCloseEvent* event) {
@@ -7575,6 +7853,7 @@ void MainWindow::closeEvent(QCloseEvent* event) {
         event->ignore();
         return;
     }
+    runAutoBackupIfDue();
     QMainWindow::closeEvent(event);
 }
 
@@ -8166,95 +8445,77 @@ void MainWindow::openDuplicateFinder() {
 }
 
 QStringList MainWindow::findAlbumExtraFiles(const QString& sampleTrackPath) const {
-    QStringList out;
+    QStringList docs;
+    QStringList images;
     if (sampleTrackPath.isEmpty() || sampleTrackPath.startsWith("cue://") ||
         sampleTrackPath.startsWith("http", Qt::CaseInsensitive)) {
-        return out;
+        return docs;
     }
     QString realPath = sampleTrackPath;
     const int cuePos = realPath.indexOf("#cue=");
     if (cuePos > 0) realPath = realPath.left(cuePos);
 
     const QDir albumDir = QFileInfo(realPath).absoluteDir();
-    if (!albumDir.exists()) return out;
+    if (!albumDir.exists()) return docs;
 
-    const QStringList filters = {"*.pdf", "*.txt", "*.log", "*.nfo", "*.md"};
+    const QStringList docFilters = {"*.pdf", "*.txt", "*.log", "*.nfo", "*.md"};
+    const QStringList imgFilters = {"*.jpg", "*.jpeg", "*.png", "*.webp", "*.bmp"};
     QSet<QString> seen;
-    auto collect = [&](const QDir& d) {
+
+    auto collectDir = [&](const QDir& d) {
         if (!d.exists()) return;
-        for (const QFileInfo& fi : d.entryInfoList(filters, QDir::Files, QDir::Name)) {
+        for (const QFileInfo& fi : d.entryInfoList(docFilters, QDir::Files, QDir::Name)) {
             const QString abs = fi.absoluteFilePath();
             if (!seen.contains(abs)) {
                 seen.insert(abs);
-                out.append(abs);
+                docs.append(abs);
+            }
+        }
+        for (const QFileInfo& fi : d.entryInfoList(imgFilters, QDir::Files, QDir::Name)) {
+            const QString abs = fi.absoluteFilePath();
+            if (!seen.contains(abs)) {
+                seen.insert(abs);
+                images.append(abs);
             }
         }
     };
-    collect(albumDir);
+
+    auto collectWithSubfolders = [&](const QDir& base) {
+        collectDir(base);
+        const char* subNames[] = {"Art", "Artwork", "Scans", "Covers", "Booklet", "Liner Notes",
+                                  "art", "artwork", "scans", "covers", "booklet"};
+        for (const char* sub : subNames) {
+            QDir sd(base.filePath(QString::fromLatin1(sub)));
+            if (sd.exists()) collectDir(sd);
+        }
+    };
+
+    collectWithSubfolders(albumDir);
+
     // Also check parent folder if track lives inside a CD 1 / Disc 1 subfolder
     const QString dn = albumDir.dirName();
     if (dn.contains("cd", Qt::CaseInsensitive) || dn.contains("disc", Qt::CaseInsensitive) ||
         dn.contains("disk", Qt::CaseInsensitive)) {
         QDir parentDir = albumDir;
-        if (parentDir.cdUp()) collect(parentDir);
+        if (parentDir.cdUp()) collectWithSubfolders(parentDir);
+    }
+
+    // Only surface images if there are documents OR more than 1 image (i.e. extra scans beyond a single cover.jpg)
+    QStringList out = docs;
+    if (!docs.isEmpty() || images.size() > 1) {
+        out.append(images);
+    } else if (images.size() == 1) {
+        const QString base = QFileInfo(images.first()).baseName().toLower();
+        if (base != "cover" && base != "folder" && base != "front") {
+            out.append(images);
+        }
     }
     return out;
 }
 
 void MainWindow::openBookletOrNotes(const QStringList& files) {
     if (files.isEmpty()) return;
-
-    // Separate PDFs from text/log files
-    QString selected = files.first();
-    if (files.size() > 1) {
-        QStringList labels;
-        for (const QString& f : files) labels.append(QFileInfo(f).fileName());
-        bool ok = false;
-        const QString chosen = QInputDialog::getItem(
-            this, "Album Booklet / Liner Notes / Rip Logs",
-            "Choose a file to open:", labels, 0, false, &ok);
-        if (!ok) return;
-        const int idx = labels.indexOf(chosen);
-        if (idx >= 0 && idx < files.size()) selected = files[idx];
-    }
-
-    const QFileInfo fi(selected);
-    if (fi.suffix().compare("pdf", Qt::CaseInsensitive) == 0) {
-        QDesktopServices::openUrl(QUrl::fromLocalFile(selected));
-        return;
-    }
-
-    QFile f(selected);
-    if (!f.open(QIODevice::ReadOnly)) {
-        QMessageBox::warning(this, "Cannot Open File", QString("Unable to read:\n%1").arg(selected));
-        return;
-    }
-    const QString content = QString::fromUtf8(f.readAll());
-
-    QDialog dlg(this);
-    dlg.setWindowTitle(QString("Liner Notes / Log — %1").arg(fi.fileName()));
-    dlg.resize(760, 560);
-    auto* lay = new QVBoxLayout(&dlg);
-    auto* pathLbl = new QLabel(selected, &dlg);
-    pathLbl->setStyleSheet("color: #8c92a4; font-size: 11px;");
-    pathLbl->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    auto* viewer = new QPlainTextEdit(&dlg);
-    viewer->setReadOnly(true);
-    viewer->setPlainText(content);
-    viewer->setStyleSheet("font-family: monospace; font-size: 12px; background: #14161e; color: #e6e9f2;");
-    auto* btns = new QHBoxLayout();
-    auto* openExtBtn = new QPushButton("Open in External App", &dlg);
-    auto* closeBtn = new QPushButton("Close", &dlg);
-    connect(openExtBtn, &QPushButton::clicked, &dlg, [selected]() {
-        QDesktopServices::openUrl(QUrl::fromLocalFile(selected));
-    });
-    connect(closeBtn, &QPushButton::clicked, &dlg, &QDialog::accept);
-    btns->addWidget(openExtBtn);
-    btns->addStretch();
-    btns->addWidget(closeBtn);
-    lay->addWidget(pathLbl);
-    lay->addWidget(viewer, 1);
-    lay->addLayout(btns);
+    AlbumExtrasDialog dlg(files, QString(), this);
     dlg.exec();
 }
 

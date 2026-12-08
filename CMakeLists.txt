@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(Honeycomb VERSION 5.2.1 LANGUAGES CXX)
+project(Honeycomb VERSION 5.3.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -65,6 +65,8 @@ add_executable(honeycomb
     src/ui/MiniPlayerWindow.cpp
     src/ui/CompactPlayerWindow.h
     src/ui/CompactPlayerWindow.cpp
+    src/ui/AlbumExtrasDialog.h
+    src/ui/AlbumExtrasDialog.cpp
     src/ui/AlbumGridView.cpp
     src/ui/AlbumTracksView.cpp
     src/ui/TrackTableView.cpp
@@ -97,6 +99,8 @@ add_executable(honeycomb
     src/ui/NowPlayingPage.cpp
     src/ui/BpmAnalyzerDialog.h
     src/ui/BpmAnalyzerDialog.cpp
+    src/ui/TagCleanupDialog.h
+    src/ui/TagCleanupDialog.cpp
     src/ui/TagEditorDialog.h
     src/ui/TagEditorDialog.cpp
     src/ui/TagInspectorDialog.h

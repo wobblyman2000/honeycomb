@@ -172,12 +172,18 @@ public:
         int totalPlays = 0;
         int64_t totalListenMs = 0;
     };
-    LibraryStats queryLibraryStats(int64_t sinceEpoch = 0) const;
+    LibraryStats queryLibraryStats(int64_t sinceEpoch = 0, int64_t untilEpoch = 0) const;
     QVector<HistoryEntry> queryPlayHistory(int limit = 250) const;
-    QVector<StatItem> queryTopArtists(int64_t sinceEpoch = 0, int limit = 25) const;
-    QVector<StatItem> queryTopAlbums(int64_t sinceEpoch = 0, int limit = 25) const;
-    QVector<StatItem> queryTopTracks(int64_t sinceEpoch = 0, int limit = 30) const;
-    QVector<StatItem> queryTopGenres(int64_t sinceEpoch = 0, int limit = 20) const;
+    QVector<int> queryPlayHistoryYears() const;
+    QVector<StatItem> queryTopArtists(int64_t sinceEpoch = 0, int limit = 25, int64_t untilEpoch = 0) const;
+    QVector<StatItem> queryTopAlbums(int64_t sinceEpoch = 0, int limit = 25, int64_t untilEpoch = 0) const;
+    QVector<StatItem> queryTopTracks(int64_t sinceEpoch = 0, int limit = 30, int64_t untilEpoch = 0) const;
+    QVector<StatItem> queryTopGenres(int64_t sinceEpoch = 0, int limit = 20, int64_t untilEpoch = 0) const;
+
+    // Genre / Artist / Album Artist cleanup & merge
+    QVector<QPair<QString, int>> queryDistinctFieldCounts(const QString& columnName) const;
+    int mergeFieldValues(const QString& columnName, const QStringList& fromValues,
+                         const QString& toValue, QStringList* affectedPathsOut = nullptr);
 
     // Band Members & Related Artists (bidirectional graph)
     struct ArtistLink {

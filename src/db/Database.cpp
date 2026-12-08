@@ -2271,7 +2271,7 @@ bool Database::setCustomTagForPaths(const QStringList& paths, const QString& tag
     return true;
 }
 
-Database::LibraryStats Database::queryLibraryStats(int64_t sinceEpoch) const {
+Database::LibraryStats Database::queryLibraryStats(int64_t sinceEpoch, int64_t untilEpoch) const {
     QMutexLocker lock(&m_mutex);
     LibraryStats st;
     sqlite3_stmt* stmt = nullptr;
@@ -2294,7 +2294,18 @@ Database::LibraryStats Database::queryLibraryStats(int64_t sinceEpoch) const {
     }
 
     bool usedHistory = false;
-    if (sinceEpoch > 0) {
+    if (sinceEpoch > 0 && untilEpoch > 0) {
+        if (sqlite3_prepare_v2(m_db, "SELECT COUNT(*), COALESCE(SUM(duration_ms), 0) FROM play_history WHERE played_at >= ? AND played_at < ?", -1, &stmt, nullptr) == SQLITE_OK) {
+            sqlite3_bind_int64(stmt, 1, sinceEpoch);
+            sqlite3_bind_int64(stmt, 2, untilEpoch);
+            if (sqlite3_step(stmt) == SQLITE_ROW) {
+                st.totalPlays = sqlite3_column_int(stmt, 0);
+                st.totalListenMs = sqlite3_column_int64(stmt, 1);
+                usedHistory = true;
+            }
+            sqlite3_finalize(stmt);
+        }
+    } else if (sinceEpoch > 0) {
         if (sqlite3_prepare_v2(m_db, "SELECT COUNT(*), COALESCE(SUM(duration_ms), 0) FROM play_history WHERE played_at >= ?", -1, &stmt, nullptr) == SQLITE_OK) {
             sqlite3_bind_int64(stmt, 1, sinceEpoch);
             if (sqlite3_step(stmt) == SQLITE_ROW) {
@@ -2324,6 +2335,24 @@ Database::LibraryStats Database::queryLibraryStats(int64_t sinceEpoch) const {
         }
     }
     return st;
+}
+
+QVector<int> Database::queryPlayHistoryYears() const {
+    QMutexLocker lock(&m_mutex);
+    QVector<int> years;
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(
+            m_db,
+            "SELECT DISTINCT CAST(strftime('%Y', played_at, 'unixepoch', 'localtime') AS INTEGER) AS y "
+            "FROM play_history WHERE played_at > 0 ORDER BY y DESC",
+            -1, &stmt, nullptr) == SQLITE_OK) {
+        while (sqlite3_step(stmt) == SQLITE_ROW) {
+            const int y = sqlite3_column_int(stmt, 0);
+            if (y >= 1970 && y <= 2100) years.append(y);
+        }
+        sqlite3_finalize(stmt);
+    }
+    return years;
 }
 
 QVector<Database::HistoryEntry> Database::queryPlayHistory(int limit) const {
@@ -2413,27 +2442,37 @@ QVector<Database::HistoryEntry> Database::queryPlayHistory(int limit) const {
     return out;
 }
 
-QVector<Database::StatItem> Database::queryTopArtists(int64_t sinceEpoch, int limit) const {
+QVector<Database::StatItem> Database::queryTopArtists(int64_t sinceEpoch, int limit, int64_t untilEpoch) const {
     QMutexLocker lock(&m_mutex);
     QVector<StatItem> out;
     sqlite3_stmt* stmt = nullptr;
 
-    const char* histSql =
-        "SELECT COALESCE(NULLIF(t.artist,''), NULLIF(t.album_artist,''), 'Unknown Artist') AS a, "
-        "       COUNT(*) AS plays, COALESCE(SUM(h.duration_ms), 0) "
-        "FROM play_history h JOIN tracks t ON t.path = h.track_path "
-        "WHERE h.played_at >= ? "
-        "GROUP BY LOWER(a) ORDER BY plays DESC LIMIT ?";
+    const char* histSql = (untilEpoch > 0)
+        ? "SELECT COALESCE(NULLIF(t.artist,''), NULLIF(t.album_artist,''), 'Unknown Artist') AS a, "
+          "       COUNT(*) AS plays, COALESCE(SUM(h.duration_ms), 0) "
+          "FROM play_history h JOIN tracks t ON t.path = h.track_path "
+          "WHERE h.played_at >= ? AND h.played_at < ? "
+          "GROUP BY LOWER(a) ORDER BY plays DESC LIMIT ?"
+        : "SELECT COALESCE(NULLIF(t.artist,''), NULLIF(t.album_artist,''), 'Unknown Artist') AS a, "
+          "       COUNT(*) AS plays, COALESCE(SUM(h.duration_ms), 0) "
+          "FROM play_history h JOIN tracks t ON t.path = h.track_path "
+          "WHERE h.played_at >= ? "
+          "GROUP BY LOWER(a) ORDER BY plays DESC LIMIT ?";
     if (sqlite3_prepare_v2(m_db, histSql, -1, &stmt, nullptr) == SQLITE_OK) {
         sqlite3_bind_int64(stmt, 1, sinceEpoch);
-        sqlite3_bind_int(stmt, 2, limit);
+        if (untilEpoch > 0) {
+            sqlite3_bind_int64(stmt, 2, untilEpoch);
+            sqlite3_bind_int(stmt, 3, limit);
+        } else {
+            sqlite3_bind_int(stmt, 2, limit);
+        }
         while (sqlite3_step(stmt) == SQLITE_ROW) {
             out.append({colText(stmt, 0), QString(), sqlite3_column_int(stmt, 1), sqlite3_column_int64(stmt, 2)});
         }
         sqlite3_finalize(stmt);
     }
 
-    if (out.isEmpty() && sinceEpoch == 0) {
+    if (out.isEmpty() && sinceEpoch == 0 && untilEpoch == 0) {
         const char* fbSql =
             "SELECT COALESCE(NULLIF(artist,''), NULLIF(album_artist,''), 'Unknown Artist') AS a, "
             "       SUM(play_count) AS plays, COALESCE(SUM(play_count * duration_ms), 0) "
@@ -2450,28 +2489,39 @@ QVector<Database::StatItem> Database::queryTopArtists(int64_t sinceEpoch, int li
     return out;
 }
 
-QVector<Database::StatItem> Database::queryTopAlbums(int64_t sinceEpoch, int limit) const {
+QVector<Database::StatItem> Database::queryTopAlbums(int64_t sinceEpoch, int limit, int64_t untilEpoch) const {
     QMutexLocker lock(&m_mutex);
     QVector<StatItem> out;
     sqlite3_stmt* stmt = nullptr;
 
-    const char* histSql =
-        "SELECT COALESCE(NULLIF(t.album,''), 'Unknown Album') AS alb, "
-        "       COALESCE(NULLIF(t.album_artist,''), NULLIF(t.artist,''), 'Unknown') AS art, "
-        "       COUNT(*) AS plays, COALESCE(SUM(h.duration_ms), 0) "
-        "FROM play_history h JOIN tracks t ON t.path = h.track_path "
-        "WHERE h.played_at >= ? "
-        "GROUP BY LOWER(alb), LOWER(art) ORDER BY plays DESC LIMIT ?";
+    const char* histSql = (untilEpoch > 0)
+        ? "SELECT COALESCE(NULLIF(t.album,''), 'Unknown Album') AS alb, "
+          "       COALESCE(NULLIF(t.album_artist,''), NULLIF(t.artist,''), 'Unknown') AS art, "
+          "       COUNT(*) AS plays, COALESCE(SUM(h.duration_ms), 0) "
+          "FROM play_history h JOIN tracks t ON t.path = h.track_path "
+          "WHERE h.played_at >= ? AND h.played_at < ? "
+          "GROUP BY LOWER(alb), LOWER(art) ORDER BY plays DESC LIMIT ?"
+        : "SELECT COALESCE(NULLIF(t.album,''), 'Unknown Album') AS alb, "
+          "       COALESCE(NULLIF(t.album_artist,''), NULLIF(t.artist,''), 'Unknown') AS art, "
+          "       COUNT(*) AS plays, COALESCE(SUM(h.duration_ms), 0) "
+          "FROM play_history h JOIN tracks t ON t.path = h.track_path "
+          "WHERE h.played_at >= ? "
+          "GROUP BY LOWER(alb), LOWER(art) ORDER BY plays DESC LIMIT ?";
     if (sqlite3_prepare_v2(m_db, histSql, -1, &stmt, nullptr) == SQLITE_OK) {
         sqlite3_bind_int64(stmt, 1, sinceEpoch);
-        sqlite3_bind_int(stmt, 2, limit);
+        if (untilEpoch > 0) {
+            sqlite3_bind_int64(stmt, 2, untilEpoch);
+            sqlite3_bind_int(stmt, 3, limit);
+        } else {
+            sqlite3_bind_int(stmt, 2, limit);
+        }
         while (sqlite3_step(stmt) == SQLITE_ROW) {
             out.append({colText(stmt, 0), colText(stmt, 1), sqlite3_column_int(stmt, 2), sqlite3_column_int64(stmt, 3)});
         }
         sqlite3_finalize(stmt);
     }
 
-    if (out.isEmpty() && sinceEpoch == 0) {
+    if (out.isEmpty() && sinceEpoch == 0 && untilEpoch == 0) {
         const char* fbSql =
             "SELECT COALESCE(NULLIF(album,''), 'Unknown Album') AS alb, "
             "       COALESCE(NULLIF(album_artist,''), NULLIF(artist,''), 'Unknown') AS art, "
@@ -2489,28 +2539,39 @@ QVector<Database::StatItem> Database::queryTopAlbums(int64_t sinceEpoch, int lim
     return out;
 }
 
-QVector<Database::StatItem> Database::queryTopTracks(int64_t sinceEpoch, int limit) const {
+QVector<Database::StatItem> Database::queryTopTracks(int64_t sinceEpoch, int limit, int64_t untilEpoch) const {
     QMutexLocker lock(&m_mutex);
     QVector<StatItem> out;
     sqlite3_stmt* stmt = nullptr;
 
-    const char* histSql =
-        "SELECT COALESCE(NULLIF(t.title,''), 'Unknown') AS ttl, "
-        "       COALESCE(NULLIF(t.artist,''), 'Unknown') AS art, "
-        "       COUNT(*) AS plays, COALESCE(SUM(h.duration_ms), 0) "
-        "FROM play_history h JOIN tracks t ON t.path = h.track_path "
-        "WHERE h.played_at >= ? "
-        "GROUP BY t.path ORDER BY plays DESC LIMIT ?";
+    const char* histSql = (untilEpoch > 0)
+        ? "SELECT COALESCE(NULLIF(t.title,''), 'Unknown') AS ttl, "
+          "       COALESCE(NULLIF(t.artist,''), 'Unknown') AS art, "
+          "       COUNT(*) AS plays, COALESCE(SUM(h.duration_ms), 0) "
+          "FROM play_history h JOIN tracks t ON t.path = h.track_path "
+          "WHERE h.played_at >= ? AND h.played_at < ? "
+          "GROUP BY t.path ORDER BY plays DESC LIMIT ?"
+        : "SELECT COALESCE(NULLIF(t.title,''), 'Unknown') AS ttl, "
+          "       COALESCE(NULLIF(t.artist,''), 'Unknown') AS art, "
+          "       COUNT(*) AS plays, COALESCE(SUM(h.duration_ms), 0) "
+          "FROM play_history h JOIN tracks t ON t.path = h.track_path "
+          "WHERE h.played_at >= ? "
+          "GROUP BY t.path ORDER BY plays DESC LIMIT ?";
     if (sqlite3_prepare_v2(m_db, histSql, -1, &stmt, nullptr) == SQLITE_OK) {
         sqlite3_bind_int64(stmt, 1, sinceEpoch);
-        sqlite3_bind_int(stmt, 2, limit);
+        if (untilEpoch > 0) {
+            sqlite3_bind_int64(stmt, 2, untilEpoch);
+            sqlite3_bind_int(stmt, 3, limit);
+        } else {
+            sqlite3_bind_int(stmt, 2, limit);
+        }
         while (sqlite3_step(stmt) == SQLITE_ROW) {
             out.append({colText(stmt, 0), colText(stmt, 1), sqlite3_column_int(stmt, 2), sqlite3_column_int64(stmt, 3)});
         }
         sqlite3_finalize(stmt);
     }
 
-    if (out.isEmpty() && sinceEpoch == 0) {
+    if (out.isEmpty() && sinceEpoch == 0 && untilEpoch == 0) {
         const char* fbSql =
             "SELECT COALESCE(NULLIF(title,''), 'Unknown'), COALESCE(NULLIF(artist,''), 'Unknown'), "
             "       play_count, play_count * duration_ms "
@@ -2527,27 +2588,37 @@ QVector<Database::StatItem> Database::queryTopTracks(int64_t sinceEpoch, int lim
     return out;
 }
 
-QVector<Database::StatItem> Database::queryTopGenres(int64_t sinceEpoch, int limit) const {
+QVector<Database::StatItem> Database::queryTopGenres(int64_t sinceEpoch, int limit, int64_t untilEpoch) const {
     QMutexLocker lock(&m_mutex);
     QVector<StatItem> out;
     sqlite3_stmt* stmt = nullptr;
 
-    const char* histSql =
-        "SELECT COALESCE(NULLIF(t.genre,''), 'Unknown Genre') AS g, "
-        "       COUNT(*) AS plays, COALESCE(SUM(h.duration_ms), 0) "
-        "FROM play_history h JOIN tracks t ON t.path = h.track_path "
-        "WHERE h.played_at >= ? "
-        "GROUP BY LOWER(g) ORDER BY plays DESC LIMIT ?";
+    const char* histSql = (untilEpoch > 0)
+        ? "SELECT COALESCE(NULLIF(t.genre,''), 'Unknown Genre') AS g, "
+          "       COUNT(*) AS plays, COALESCE(SUM(h.duration_ms), 0) "
+          "FROM play_history h JOIN tracks t ON t.path = h.track_path "
+          "WHERE h.played_at >= ? AND h.played_at < ? "
+          "GROUP BY LOWER(g) ORDER BY plays DESC LIMIT ?"
+        : "SELECT COALESCE(NULLIF(t.genre,''), 'Unknown Genre') AS g, "
+          "       COUNT(*) AS plays, COALESCE(SUM(h.duration_ms), 0) "
+          "FROM play_history h JOIN tracks t ON t.path = h.track_path "
+          "WHERE h.played_at >= ? "
+          "GROUP BY LOWER(g) ORDER BY plays DESC LIMIT ?";
     if (sqlite3_prepare_v2(m_db, histSql, -1, &stmt, nullptr) == SQLITE_OK) {
         sqlite3_bind_int64(stmt, 1, sinceEpoch);
-        sqlite3_bind_int(stmt, 2, limit);
+        if (untilEpoch > 0) {
+            sqlite3_bind_int64(stmt, 2, untilEpoch);
+            sqlite3_bind_int(stmt, 3, limit);
+        } else {
+            sqlite3_bind_int(stmt, 2, limit);
+        }
         while (sqlite3_step(stmt) == SQLITE_ROW) {
             out.append({colText(stmt, 0), QString(), sqlite3_column_int(stmt, 1), sqlite3_column_int64(stmt, 2)});
         }
         sqlite3_finalize(stmt);
     }
 
-    if (out.isEmpty() && sinceEpoch == 0) {
+    if (out.isEmpty() && sinceEpoch == 0 && untilEpoch == 0) {
         const char* fbSql =
             "SELECT COALESCE(NULLIF(genre,''), 'Unknown Genre') AS g, "
             "       COUNT(*) AS cnt, COALESCE(SUM(duration_ms), 0) "
@@ -2562,6 +2633,74 @@ QVector<Database::StatItem> Database::queryTopGenres(int64_t sinceEpoch, int lim
         }
     }
     return out;
+}
+
+QVector<QPair<QString, int>> Database::queryDistinctFieldCounts(const QString& columnName) const {
+    QMutexLocker lock(&m_mutex);
+    QVector<QPair<QString, int>> out;
+    if (columnName != "genre" && columnName != "artist" && columnName != "album_artist") {
+        return out;
+    }
+    const QString sql = QString(
+        "SELECT %1, COUNT(*) AS cnt FROM tracks "
+        "WHERE COALESCE(%1, '') != '' "
+        "GROUP BY %1 ORDER BY cnt DESC, %1 COLLATE NOCASE ASC").arg(columnName);
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(m_db, sql.toUtf8().constData(), -1, &stmt, nullptr) == SQLITE_OK) {
+        while (sqlite3_step(stmt) == SQLITE_ROW) {
+            out.append({colText(stmt, 0), sqlite3_column_int(stmt, 1)});
+        }
+        sqlite3_finalize(stmt);
+    }
+    return out;
+}
+
+int Database::mergeFieldValues(const QString& columnName, const QStringList& fromValues,
+                               const QString& toValue, QStringList* affectedPathsOut) {
+    QMutexLocker lock(&m_mutex);
+    if (!m_db || fromValues.isEmpty()) return 0;
+    if (columnName != "genre" && columnName != "artist" && columnName != "album_artist") {
+        return 0;
+    }
+    int totalUpdated = 0;
+    sqlite3_exec(m_db, "BEGIN TRANSACTION;", nullptr, nullptr, nullptr);
+
+    if (affectedPathsOut) {
+        const QString selSql = QString("SELECT path FROM tracks WHERE %1 = ?").arg(columnName);
+        sqlite3_stmt* sel = nullptr;
+        if (sqlite3_prepare_v2(m_db, selSql.toUtf8().constData(), -1, &sel, nullptr) == SQLITE_OK) {
+            for (const QString& v : fromValues) {
+                if (v == toValue) continue;
+                sqlite3_reset(sel);
+                const QByteArray vb = v.toUtf8();
+                sqlite3_bind_text(sel, 1, vb.constData(), -1, SQLITE_TRANSIENT);
+                while (sqlite3_step(sel) == SQLITE_ROW) {
+                    affectedPathsOut->append(colText(sel, 0));
+                }
+            }
+            sqlite3_finalize(sel);
+        }
+    }
+
+    const QString updSql = QString("UPDATE tracks SET %1 = ? WHERE %1 = ?").arg(columnName);
+    sqlite3_stmt* upd = nullptr;
+    if (sqlite3_prepare_v2(m_db, updSql.toUtf8().constData(), -1, &upd, nullptr) == SQLITE_OK) {
+        const QByteArray tb = toValue.toUtf8();
+        for (const QString& v : fromValues) {
+            if (v == toValue) continue;
+            sqlite3_reset(upd);
+            const QByteArray vb = v.toUtf8();
+            sqlite3_bind_text(upd, 1, tb.constData(), -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(upd, 2, vb.constData(), -1, SQLITE_TRANSIENT);
+            if (sqlite3_step(upd) == SQLITE_DONE) {
+                totalUpdated += sqlite3_changes(m_db);
+            }
+        }
+        sqlite3_finalize(upd);
+    }
+
+    sqlite3_exec(m_db, "COMMIT;", nullptr, nullptr, nullptr);
+    return totalUpdated;
 }
 
 Database::OptimizeResult Database::optimizeAndCompact() {
